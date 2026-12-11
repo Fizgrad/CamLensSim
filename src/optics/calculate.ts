@@ -240,6 +240,13 @@ export function formatMagnification(value: number): string {
   return `${Number(value.toPrecision(3))}×`;
 }
 
+/** Aperture text keeps the third-stop scale exact: f/0.95 never displays as f/0.9. */
+export function formatAperture(value: number): string {
+  if (!Number.isFinite(value)) return '—';
+  if (value < 9.95) return value.toFixed(2).replace(/0$/, '');
+  return value.toFixed(1);
+}
+
 export function formatDistance(value: number): string {
   if (!Number.isFinite(value)) return '∞';
   if (value >= 100) return `${value.toFixed(0)} m`;

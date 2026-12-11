@@ -24,6 +24,9 @@ import {
   cocShader,
   compositeShader,
   downsampleShader,
+  prefilterShader,
+  blurRadiusLimit,
+  PREFILTER_LEVELS,
 } from './depthOfField';
 
 export type RendererStatus = 'loading' | 'ready' | 'lost' | 'unavailable';
@@ -35,6 +38,10 @@ export interface FocusHit {
 
 const DEG = Math.PI / 180;
 const BASE_EXPOSURE = 0.85;
+const PREFILTER_UNIFORMS = {
+  ...Object.fromEntries([1, 2, 3, 4].map(level => [`tPrefilter${level}`, { value: null }])),
+  prefilterSizes: { value: [1, 2, 3, 4].map(() => new THREE.Vector2(1, 1)) },
+};
 const DOF_DISK_SAMPLES = Object.fromEntries(RENDER_QUALITY_ORDER.map(quality => [quality,
   createDofDiskSamples(RENDER_QUALITY[quality].dofSamples).map(p => new THREE.Vector2(p.x, p.y)),
 ])) as Record<RenderQuality, THREE.Vector2[]>;
@@ -103,6 +110,7 @@ export class SimulatorRenderer {
   private readonly downsampleMaterial: THREE.ShaderMaterial;
   private readonly cocMaterial: THREE.ShaderMaterial;
   private readonly nearRadiusMaterial: THREE.ShaderMaterial;
+  private readonly prefilterMaterial: THREE.ShaderMaterial;
   private readonly foregroundMaterial: THREE.ShaderMaterial;
   private readonly bokehMaterial: THREE.ShaderMaterial;
   private readonly compositeMaterial: THREE.ShaderMaterial;
@@ -116,6 +124,9 @@ export class SimulatorRenderer {
   private cocTarget: THREE.WebGLRenderTarget | null = null;
   private nearRadiusXTarget: THREE.WebGLRenderTarget | null = null;
   private nearRadiusTarget: THREE.WebGLRenderTarget | null = null;
+  private nearRadiusWideTarget: THREE.WebGLRenderTarget | null = null;
+  /** Class-aware prefiltered colour for wide gathers: far levels, then near levels. */
+  private prefilterTargets: THREE.WebGLRenderTarget[] = [];
   private foregroundTarget: THREE.WebGLRenderTarget | null = null;
   private blurTarget: THREE.WebGLRenderTarget | null = null;
 
@@ -225,6 +236,7 @@ export class SimulatorRenderer {
     });
     this.bokehMaterial = postMaterial(bokehShader, {
       tHalfColor: { value: null },
+      ...PREFILTER_UNIFORMS,
       tCoc: { value: null },
       halfTexel: { value: new THREE.Vector2() },
       maxRadius: { value: 40 },
@@ -237,8 +249,13 @@ export class SimulatorRenderer {
       tInput: { value: null }, direction: { value: new THREE.Vector2() },
       radiusLimit: { value: 28 }, fromCoc: { value: true },
     });
+    this.prefilterMaterial = postMaterial(prefilterShader, {
+      tSource: { value: null }, tCoc: { value: null }, sourceTexel: { value: new THREE.Vector2() },
+      threshold: { value: 1 }, classSign: { value: 1 },
+    });
     this.foregroundMaterial = postMaterial(foregroundShader, {
       tHalfColor: { value: null }, tCoc: { value: null }, tNearRadius: { value: null },
+      tNearRadiusWide: { value: null }, ...PREFILTER_UNIFORMS,
       halfTexel: { value: new THREE.Vector2() }, maxRadius: { value: 40 },
       sampleCount: { value: 44 },
       diskSamples: { value: DOF_DISK_SAMPLES.balanced }, blades: { value: 9 }, annular: { value: 0 },
@@ -454,7 +471,9 @@ export class SimulatorRenderer {
     if (!this.sceneTarget) return;
     const fullWidth = this.bufferWidth;
     const fullHeight = this.bufferHeight;
-    const maxRadius = clamp(Math.round(fullWidth * 0.034), 14, 56);
+    // Bokeh keeps growing with the aperture up to a tenth of the frame width;
+    // a lower cap made fast apertures (e.g. f/2 against f/0.95) look identical.
+    const maxRadius = blurRadiusLimit(fullWidth);
     const sampleCount = RENDER_QUALITY[view.quality].dofSamples;
     const lens = this.lens;
     const focusModel = tiltFocusModel(lens.focalMm, lens.focusM, lens.tiltRad / DEG);
@@ -508,6 +527,9 @@ export class SimulatorRenderer {
     foreground.tHalfColor.value = this.halfColorTarget?.texture ?? null;
     foreground.tCoc.value = this.cocTarget?.texture ?? null;
     foreground.tNearRadius.value = this.nearRadiusTarget?.texture ?? null;
+    foreground.tNearRadiusWide.value = this.nearRadiusWideTarget?.texture ?? null;
+    this.bindPrefilter(foreground, PREFILTER_LEVELS);
+    this.bindPrefilter(bokeh, 0);
     foreground.halfTexel.value.set(1 / this.halfWidth, 1 / this.halfHeight);
     foreground.maxRadius.value = maxRadius;
     foreground.sampleCount.value = sampleCount;
@@ -603,8 +625,19 @@ export class SimulatorRenderer {
     this.nearRadiusXTarget = new THREE.WebGLRenderTarget(this.halfWidth, this.halfHeight, half);
     this.nearRadiusTarget = new THREE.WebGLRenderTarget(this.halfWidth, this.halfHeight, half);
     this.foregroundTarget = new THREE.WebGLRenderTarget(this.halfWidth, this.halfHeight, half);
-    // Interpolating opposite CoC signs would erase the foreground at silhouettes.
-    for (const target of [this.cocTarget, this.nearRadiusXTarget, this.nearRadiusTarget]) {
+    const quarterWidth = Math.max(1, Math.ceil(this.halfWidth / 2));
+    const quarterHeight = Math.max(1, Math.ceil(this.halfHeight / 2));
+    // Strided dilation of the near radius keeps wide foreground kernels reachable.
+    this.nearRadiusWideTarget = new THREE.WebGLRenderTarget(quarterWidth, quarterHeight, half);
+    this.prefilterTargets = Array.from({ length: PREFILTER_LEVELS * 2 }, (_, index) => {
+      const divisor = 2 ** (index % PREFILTER_LEVELS + 1);
+      return new THREE.WebGLRenderTarget(Math.max(1, Math.ceil(this.halfWidth / divisor)),
+        Math.max(1, Math.ceil(this.halfHeight / divisor)), half);
+    });
+    // Interpolating opposite CoC signs would erase the foreground at silhouettes,
+    // and blending prefiltered texels would mix blur classes at silhouettes.
+    for (const target of [this.cocTarget, this.nearRadiusXTarget, this.nearRadiusTarget,
+      this.nearRadiusWideTarget, ...this.prefilterTargets]) {
       target.texture.minFilter = target.texture.magFilter = THREE.NearestFilter;
     }
     if (this.sunlightMaterial) {
@@ -622,8 +655,12 @@ export class SimulatorRenderer {
     this.halfColorTarget?.dispose();
     this.cocTarget?.dispose();
     this.blurTarget?.dispose();
-    this.nearRadiusXTarget?.dispose(); this.nearRadiusTarget?.dispose(); this.foregroundTarget?.dispose();
-    this.nearRadiusXTarget = null; this.nearRadiusTarget = null; this.foregroundTarget = null;
+    this.nearRadiusXTarget?.dispose(); this.nearRadiusTarget?.dispose(); this.nearRadiusWideTarget?.dispose();
+    this.prefilterTargets.forEach(target => target.dispose());
+    this.foregroundTarget?.dispose();
+    this.nearRadiusXTarget = null; this.nearRadiusTarget = null; this.nearRadiusWideTarget = null;
+    this.prefilterTargets = [];
+    this.foregroundTarget = null;
     this.sceneTarget = null;
     this.halfColorTarget = null;
     this.cocTarget = null;
@@ -702,6 +739,17 @@ export class SimulatorRenderer {
       radiusUniforms.fromCoc.value = false;
       this.renderer.setRenderTarget(this.nearRadiusTarget);
       this.renderer.render(this.quadScene, this.quadCamera);
+      // Stride six texels: 57 taps then reach 168 half pixels from every pixel.
+      const wide = this.nearRadiusWideTarget!;
+      radiusUniforms.tInput.value = this.nearRadiusTarget!.texture;
+      radiusUniforms.direction.value.set(6 / this.halfWidth, 0);
+      this.renderer.setRenderTarget(wide);
+      this.renderer.render(this.quadScene, this.quadCamera);
+      radiusUniforms.tInput.value = wide.texture;
+      radiusUniforms.direction.value.set(0, 6 / this.halfHeight);
+      this.renderer.render(this.quadScene, this.quadCamera);
+
+      this.renderPrefilters();
 
       this.quad.material = this.foregroundMaterial;
       this.renderer.setRenderTarget(this.foregroundTarget);
@@ -717,6 +765,34 @@ export class SimulatorRenderer {
     this.renderer.render(this.quadScene, this.quadCamera);
     this.onStatus('ready');
     if (this.traceRequested && this.traceSupported && this.pathPreview) this.invalidate();
+  }
+
+  /** Build far-only and near-only prefiltered levels for wide bokeh gathers. */
+  private renderPrefilters() {
+    if (!this.halfColorTarget || !this.cocTarget) return;
+    this.quad.material = this.prefilterMaterial;
+    const prefilter = this.prefilterMaterial.uniforms;
+    prefilter.tCoc.value = this.cocTarget.texture;
+    // Levels 1..4 of the far pyramid, then levels 1..4 of the near pyramid.
+    this.prefilterTargets.forEach((target, index) => {
+      const level = index % PREFILTER_LEVELS;
+      const source = level === 0 ? this.halfColorTarget! : this.prefilterTargets[index - 1];
+      prefilter.tSource.value = source.texture;
+      prefilter.sourceTexel.value.set(1 / source.width, 1 / source.height);
+      prefilter.threshold.value = 0.75 * 2 ** level;
+      prefilter.classSign.value = index < PREFILTER_LEVELS ? 1 : -1;
+      this.renderer.setRenderTarget(target);
+      this.renderer.render(this.quadScene, this.quadCamera);
+    });
+  }
+
+  /** Point one gather material at the four levels of its blur class. */
+  private bindPrefilter(uniforms: Record<string, THREE.IUniform>, offset: number) {
+    for (let level = 0; level < PREFILTER_LEVELS; level++) {
+      const target = this.prefilterTargets[offset + level];
+      uniforms[`tPrefilter${level + 1}`].value = target?.texture ?? null;
+      (uniforms.prefilterSizes.value as THREE.Vector2[])[level].set(target?.width ?? 1, target?.height ?? 1);
+    }
   }
 
   private reportTrace(message: string) {
@@ -893,7 +969,7 @@ export class SimulatorRenderer {
     this.downsampleMaterial.dispose();
     this.cocMaterial.dispose();
     this.bokehMaterial.dispose();
-    this.nearRadiusMaterial.dispose(); this.foregroundMaterial.dispose();
+    this.nearRadiusMaterial.dispose(); this.prefilterMaterial.dispose(); this.foregroundMaterial.dispose();
     this.compositeMaterial.dispose();
     this.traceCompositeMaterial.dispose();
     this.sunlightMaterial?.dispose();

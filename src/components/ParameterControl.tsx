@@ -12,6 +12,10 @@ interface Props {
   disabled?: boolean;
   logarithmic?: boolean;
   allowInfinity?: boolean;
+  /** Number formatting for the text field, e.g. apertures with two decimals. */
+  format?: (value: number) => string;
+  /** Quantise slider output to the model's own scale instead of the step. */
+  snap?: (value: number) => number;
 }
 
 const decimalsFor = (step: number) => (step >= 1 ? 0 : step >= 0.1 ? 1 : 2);
@@ -28,13 +32,15 @@ export function ParameterControl({
   disabled = false,
   logarithmic = false,
   allowInfinity = false,
+  format,
+  snap,
 }: Props) {
   const id = useId();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const decimals = decimalsFor(step);
   const atInfinity = allowInfinity && value === Infinity;
-  const formatted = atInfinity ? '∞' : value.toFixed(decimals);
+  const formatted = atInfinity ? '∞' : format ? format(value) : value.toFixed(decimals);
   const display = editing ? draft : formatted;
   const rangeMax = allowInfinity ? 1001 : 1000;
   const progress = atInfinity ? 1 : (
@@ -111,7 +117,7 @@ export function ParameterControl({
             return;
           }
           const next = logarithmic ? min * Math.pow(max / min, raw / 1000) : raw;
-          onChange(Math.round(next / step) * step);
+          onChange(snap ? snap(next) : Math.round(next / step) * step);
         }}
       />
       {marks && (

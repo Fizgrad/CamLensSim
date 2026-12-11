@@ -1,6 +1,6 @@
 import { MAX_FOCUS_M, subjectDistance } from '../domain/camera';
-import { getLens, getSensor, LENSES, minFocusMeters, SENSORS } from '../data/equipment';
-import { exposureValue, formatEv } from '../optics/calculate';
+import { getLens, getSensor, LENSES, minFocusMeters, SENSORS, snapAperture } from '../data/equipment';
+import { exposureValue, formatAperture, formatEv } from '../optics/calculate';
 import { comparisonFocalForSensor, requestedFocusForPoint, useSimulator } from '../state/simulator';
 import { Icon, type IconName } from './Icon';
 import { ParameterControl } from './ParameterControl';
@@ -163,9 +163,13 @@ export function ControlPanel() {
           value={p.aperture}
           min={lens.minAperture}
           max={lens.maxAperture}
-          step={0.1}
+          step={0.05}
           unit="f /"
+          format={formatAperture}
           onChange={(value) => set({ aperture: value })}
+          // The logarithmic slider lands on the third-stop scale itself, so its
+          // minimum reaches f/0.95 and every stop is a distinct position.
+          snap={(value) => snapAperture(value, lens)}
           disabled={isMirror}
           logarithmic
           marks={

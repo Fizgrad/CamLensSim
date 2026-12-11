@@ -11,7 +11,18 @@ import { sunlightComposite } from './sunlight';
  * pixels retain the full-resolution base. A separate premultiplied near layer
  * can cover that base, but deeper sources cannot blur over closer surfaces.
  * Hidden background is reconstructed from visible neighbours, not recovered.
+ * Wide kernels gather from class-aware prefiltered levels so a fixed sample
+ * count stays dense at any aperture.
  */
+
+/**
+ * Largest defocus radius in full-resolution pixels. Opening the aperture keeps
+ * enlarging bokeh until a tenth of the frame width, so f/0.95 is clearly softer
+ * than f/2 even with a close subject and a distant background.
+ */
+export function blurRadiusLimit(fullWidthPx: number): number {
+  return Math.round(Math.min(400, Math.max(48, fullWidthPx * 0.1)));
+}
 
 const fullscreenVertex = /* glsl */ `
   varying vec2 vUv;
@@ -136,6 +147,81 @@ const apertureFunctions = /* glsl */ `
     }
 `;
 
+/** Number of prefiltered levels built for each blur class (far and near). */
+export const PREFILTER_LEVELS = 4;
+/** Gathers stay within this many source texels so the fixed sample set is dense. */
+const GATHER_TEXELS = 16;
+
+/**
+ * Class-aware prefiltered pyramid used by wide gathers. Each level averages
+ * only the children of one blur class that are already defocused by at least
+ * the level's footprint, so a sharp or near silhouette never bleeds into far
+ * bokeh (and vice versa). Alpha stores class coverage; classSign is +1 for
+ * far and -1 for near samples.
+ */
+export const prefilterShader = {
+  vertexShader: fullscreenVertex,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tSource;
+    uniform sampler2D tCoc;
+    uniform vec2 sourceTexel;
+    uniform float threshold;
+    uniform float classSign;
+    varying vec2 vUv;
+    void main() {
+      vec3 sum = vec3(0.0), plain = vec3(0.0);
+      float weights = 0.0;
+      for (int i = 0; i < 4; i++) {
+        vec2 corner = vec2(float(i - (i / 2) * 2), float(i / 2)) - 0.5;
+        vec2 uv = vUv + corner * sourceTexel;
+        // Conservative class test over the child's own footprint.
+        float blur = 0.0;
+        for (int a = 0; a < 4; a++) for (int b = 0; b < 4; b++) {
+          vec2 offset = (vec2(float(a), float(b)) + 0.5) / 4.0 - 0.5;
+          blur = max(blur, texture2D(tCoc, uv + offset * sourceTexel).r * classSign);
+        }
+        vec3 color = texture2D(tSource, uv).rgb;
+        plain += color * 0.25;
+        float weight = smoothstep(threshold * 0.5, threshold * 1.5, blur);
+        sum += color * weight;
+        weights += weight;
+      }
+      // Gathers skip texels that hold no sample of their class.
+      gl_FragColor = vec4(weights > 0.001 ? sum / weights : plain, weights * 0.25);
+    }
+  `,
+};
+
+const prefilterFunctions = /* glsl */ `
+    uniform sampler2D tPrefilter1, tPrefilter2, tPrefilter3, tPrefilter4;
+    uniform vec2 prefilterSizes[4];
+    float prefilterLevel(float gatherTexels) {
+      return clamp(ceil(log2(max(gatherTexels, 1.0) / ${GATHER_TEXELS.toFixed(1)})), 0.0, 4.0);
+    }
+    /** Bilinear lookup that ignores neighbours holding no sample of the class. */
+    vec4 blendCovered(vec4 a, vec4 b, vec4 c, vec4 d, vec2 fraction) {
+      vec4 sum = vec4(0.0);
+      float weights = 0.0, weight;
+      weight = (1.0 - fraction.x) * (1.0 - fraction.y) * step(0.001, a.a); sum += a * weight; weights += weight;
+      weight = fraction.x * (1.0 - fraction.y) * step(0.001, b.a); sum += b * weight; weights += weight;
+      weight = (1.0 - fraction.x) * fraction.y * step(0.001, c.a); sum += c * weight; weights += weight;
+      weight = fraction.x * fraction.y * step(0.001, d.a); sum += d * weight; weights += weight;
+      return weights > 0.0 ? sum / weights : vec4(0.0);
+    }
+    #define CHAIN_LEVEL(SAMPLER, SIZE) \
+      vec2 p = uv / SIZE - 0.5; \
+      vec2 fraction = fract(p), base = (floor(p) + 0.5) * SIZE; \
+      return blendCovered(texture2D(SAMPLER, base), texture2D(SAMPLER, base + vec2(SIZE.x, 0.0)), \
+        texture2D(SAMPLER, base + vec2(0.0, SIZE.y)), texture2D(SAMPLER, base + SIZE), fraction);
+    vec4 prefiltered(vec2 uv, float level) {
+      if (level < 0.5) return vec4(texture2D(tHalfColor, (floor(uv / halfTexel) + 0.5) * halfTexel).rgb, 1.0);
+      if (level < 1.5) { CHAIN_LEVEL(tPrefilter1, prefilterSizes[0].xy) }
+      if (level < 2.5) { CHAIN_LEVEL(tPrefilter2, prefilterSizes[1].xy) }
+      if (level < 3.5) { CHAIN_LEVEL(tPrefilter3, prefilterSizes[2].xy) }
+      CHAIN_LEVEL(tPrefilter4, prefilterSizes[3].xy)
+    }
+`;
+
 /** Conservative separable dilation of the near radius; no colors are dilated. */
 export const nearRadiusShader = {
   vertexShader: fullscreenVertex,
@@ -147,7 +233,7 @@ export const nearRadiusShader = {
     varying vec2 vUv;
     void main() {
       float radius = 0.0;
-      // The renderer caps the full-resolution radius at 56 px (28 half pixels).
+      // One pass reaches 28 source texels; a strided pass extends the range.
       for (int i = -28; i <= 28; i++) {
         if (abs(float(i)) > ceil(radiusLimit)) continue;
         vec2 uv = clamp(vUv + float(i) * direction, vec2(0.0), vec2(1.0));
@@ -163,17 +249,21 @@ export const nearRadiusShader = {
 export const foregroundShader = {
   vertexShader: fullscreenVertex,
   fragmentShader: /* glsl */ `
-    uniform sampler2D tHalfColor, tCoc, tNearRadius;
+    uniform sampler2D tHalfColor, tCoc, tNearRadius, tNearRadiusWide;
     uniform vec2 halfTexel;
     uniform float maxRadius, blades, annular;
     uniform int sampleCount;
     uniform vec2 diskSamples[64];
     varying vec2 vUv;
     ${apertureFunctions}
+    ${prefilterFunctions}
     void main() {
-      float gather = texture2D(tNearRadius, vUv).r;
+      float near = texture2D(tNearRadius, vUv).r;
+      // The wide pass only extends a radius that already reached the first limit.
+      float gather = near > 27.0 ? max(near, texture2D(tNearRadiusWide, vUv).r) : near;
       if (gather < 0.6) { gl_FragColor = vec4(0.0); return; }
       float centerDepth = texture2D(tCoc, vUv).g;
+      float level = prefilterLevel(gather);
       vec3 sum = vec3(0.0);
       float weights = 0.0;
       float area = apertureAreaFraction(blades, annular);
@@ -191,7 +281,10 @@ export const foregroundShader = {
         float support = apertureMask(direction, distancePx, sourceRadius, blades, annular);
         // Normalize by each source kernel's area, not the number of accepted samples.
         float weight = support * gather * gather / (max(sourceRadius * sourceRadius, 0.25) * area);
-        sum += texture2D(tHalfColor, (floor(uv / halfTexel) + 0.5) * halfTexel).rgb * weight;
+        vec4 source = prefiltered(uv, level);
+        // A prefiltered texel without any near sample must not tint the foreground.
+        weight *= step(0.001, source.a);
+        sum += source.rgb * weight;
         weights += weight;
       }
       float alpha = clamp(weights / float(sampleCount), 0.0, 1.0);
@@ -215,6 +308,7 @@ export const bokehShader = {
     varying vec2 vUv;
 
     ${apertureFunctions}
+    ${prefilterFunctions}
 
     void main() {
       vec3 center = texture2D(tHalfColor, vUv).rgb;
@@ -223,6 +317,7 @@ export const bokehShader = {
       if (centerCoc < 0.6) { gl_FragColor = vec4(center, 1.0); return; }
       bool reconstruct = centerInfo.r < -0.6;
       float gather = (reconstruct ? maxRadius : centerCoc) * 0.5;
+      float level = prefilterLevel(gather);
       vec3 sum = reconstruct ? vec3(0.0) : center;
       float weightSum = reconstruct ? 0.0 : 1.0;
       for (int i = 0; i < 64; i++) {
@@ -238,7 +333,9 @@ export const bokehShader = {
         float sampleCoc = min(abs(sampleInfo.r), maxRadius) * 0.5;
         float weight = reconstruct ? 1.0 : smoothstep(-0.5, 0.5, sampleCoc - radius);
         if (!reconstruct) weight *= apertureMask(direction, radius, sampleCoc, blades, annular);
-        sum += texture2D(tHalfColor, (floor(uv / halfTexel) + 0.5) * halfTexel).rgb * weight;
+        vec4 source = prefiltered(uv, level);
+        weight *= step(0.001, source.a);
+        sum += source.rgb * weight;
         weightSum += weight;
       }
       gl_FragColor = vec4(weightSum > 0.00001 ? sum / weightSum : center, 1.0);

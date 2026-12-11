@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useCameraControls } from '../controls/useCameraControls';
+import { formatAperture } from '../optics/calculate';
 import { getLens, getSensor } from '../data/equipment';
 import type { RendererStatus, SimulatorRenderer } from '../renderer/SimulatorRenderer';
 import { getScene } from '../scenes/registry';
@@ -43,6 +44,7 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
         try {
           const instance = new Renderer(host.current, getScene(sceneId), setStatus, setTraceStatus);
           engine.current = instance;
+          (window as unknown as { __engine?: Renderer }).__engine = instance;
           const current = latest.current;
           instance.update(
             current.parameters,
@@ -265,7 +267,7 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
               {parameters.focalLengthMm.toFixed(Number.isInteger(parameters.focalLengthMm) ? 0 : 1)}
               <small>mm</small>
             </span>
-            <span>f/{parameters.aperture.toFixed(1)}</span>
+            <span>f/{formatAperture(parameters.aperture)}</span>
             <span>
               {parameters.focusDistanceM === Infinity ? '∞' : parameters.focusDistanceM.toFixed(2)}
               <small>m</small>

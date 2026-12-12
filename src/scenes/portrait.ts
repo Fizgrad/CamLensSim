@@ -10,7 +10,7 @@ import { barkMaterial, branchGeometry, cherryTree, foliageMaterial, leafSpray, m
 import { makeBroadleafTree, seededRandom } from './helpers';
 import { createSurface, fbm2D } from './textures';
 
-const eye = new THREE.Vector3(-0.0305, 0.019, 0.0735)
+const eye = new THREE.Vector3(-0.0305, 0.019, 0.0685)
   .applyEuler(new THREE.Euler(0.015, -0.12, -0.10)).add(new THREE.Vector3(0, 1.556, 0.014));
 const eyePoint = { x: eye.x, y: eye.y, z: eye.z };
 

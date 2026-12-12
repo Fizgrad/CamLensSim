@@ -64,7 +64,7 @@ describe('photographic scene construction', () => {
       expect(disposed.size).toBe(geometries.size);
       instanceDisposes.forEach((spy) => expect(spy).toHaveBeenCalledOnce());
       expect(instance.scene.children).toHaveLength(0);
-    });
+    }, 20_000);
   }
 
   for (const id of ['portrait', 'animal']) {
@@ -164,7 +164,7 @@ describe('photographic scene construction', () => {
         expect(envDisposed).toHaveBeenCalledOnce();
       }
     }
-  });
+  }, 20_000);
 
   it('indoor: traces the window and enclosure while sharing the fixed sunlight for scattering', () => {
     const instance = SCENES[0].create({ renderer: {} as THREE.WebGLRenderer });

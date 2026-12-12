@@ -8,6 +8,7 @@ import { makeBroadleafTree, makePine, makeGrassTuft, seededRandom } from './help
 import { createModeling, disposeScene, surfaceMaterial } from './modeling';
 import { createSurface, fbm2D } from './textures';
 import { createLake } from './lake';
+import { addAlpineMassif } from './mountains';
 import { barkMaterial, foliageMaterial, meadow, blossomGeometry } from './botanical';
 
 /** The lake is a real depression; terrain never covers the water inside its basin. */
@@ -34,7 +35,7 @@ export const outdoorScene: SceneDefinition = {
   create() {
     const scene = new THREE.Scene();
     // Clear alpine air retains a little blue atmospheric perspective at long distances.
-    scene.fog = new THREE.FogExp2('#aacfea', 0.0018);
+    scene.fog = new THREE.FogExp2('#aacfea', 0.0011);
     const sky = applyAfternoonSky(scene, 'outdoor');
     const { mesh } = createModeling(scene);
     const rand = seededRandom(20240721);
@@ -97,50 +98,13 @@ export const outdoorScene: SceneDefinition = {
       stones.setMatrixAt(i, stone.matrix);
     }
 
-    // Three true distant ridgelines, with relief, sediment variation and snow caps.
-    for (let layer = 0; layer < 3; layer++) {
-      const ridge = new THREE.PlaneGeometry(300, 76, 190, 70).rotateX(-Math.PI / 2);
-      const rp = ridge.attributes.position;
-      const ridgeColors: number[] = [];
-      for (let i = 0; i < rp.count; i++) {
-        const x = rp.getX(i), localZ = rp.getZ(i);
-        const peak = 19 + layer * 8 + 18 * Math.abs(Math.sin(x * 0.019 + layer * 1.7))
-          + 9 * Math.sin(x * 0.059 + layer) + 4 * Math.sin(x * 0.13 + 0.5);
-        const crest = 5.2 * Math.sin(x * 0.073 + layer) + 2.8 * Math.sin(x * 0.18 - layer);
-        const offset = localZ - crest;
-        const cross = Math.max(0, 1 - Math.abs(offset) / (38 - Math.sign(offset) * crest));
-        const noise = fbm2D((x + 150) / 300, (localZ + 38) / 76, 12, 6, 100 + layer, 6);
-        const ridgeNoise = 1 - Math.abs(2 * noise - 1);
-        const erosion = Math.pow(ridgeNoise, 2) * 7.5
-          + 1.0 * Math.abs(Math.sin(x * 0.41 + localZ * 0.23));
-        const spur = Math.abs(Math.sin(x * 0.18 + offset * 0.12 + 2.8 * noise));
-        const relief = Math.sin(cross * Math.PI) * (spur * 7 + noise * 3);
-        const height = -0.5 + peak * cross ** 0.91 - cross * erosion + relief;
-        rp.setY(i, height);
-      }
-      ridge.computeVertexNormals();
-      const normals = ridge.attributes.normal;
-      for (let i = 0; i < rp.count; i++) {
-        const x = rp.getX(i), z = rp.getZ(i), height = rp.getY(i);
-        const noise = fbm2D((x + 150) / 300, (z + 38) / 76, 30, 20, 231 + layer, 3);
-        const snow = THREE.MathUtils.smoothstep(height + noise * 9, 22 + layer * 4, 31 + layer * 4)
-          * THREE.MathUtils.smoothstep(normals.getY(i), 0.35, 0.85);
-        color.set(layer === 0 ? '#647573' : layer === 1 ? '#778e94' : '#9bafb8');
-        color.multiplyScalar(0.75 + noise * 0.50);
-        color.lerp(new THREE.Color('#edf0ea'), snow);
-        ridgeColors.push(color.r, color.g, color.b);
-      }
-      ridge.setAttribute('color', new THREE.Float32BufferAttribute(ridgeColors, 3));
-      const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.98,
-        normalMap: rock.normalMap, normalScale: new THREE.Vector2(0.26, 0.26) });
-      // Keep the nearest mountain's toe behind the far bank and its trees.
-      mesh(ridge, material, [0, 0, -132 - layer * 48]);
-    }
+    // Three eroded, snow-dusted ranges recede into the alpine haze.
+    addAlpineMassif(scene);
 
     const birch = barkMaterial(302);
     const trunkMaterial = barkMaterial(112);
     const leafMaterial = foliageMaterial();
-    const pineMaterial = new THREE.MeshStandardMaterial({ color: '#c6ccab', roughness: 0.9 });
+    const pineMaterial = new THREE.MeshStandardMaterial({ color: '#7f9474', roughness: 0.94 });
     for (const [x, z, height] of [[-4.8, 3.0, 8.5], [-7, -4, 7.7], [-9, -1, 5.2], [13, -11, 5.4]] as const) {
       const tree = makeBroadleafTree(height, Math.floor(rand() * 1e7), birch, leafMaterial);
       tree.position.set(x, terrainHeight(x, z), z);
@@ -227,8 +191,8 @@ export const outdoorScene: SceneDefinition = {
     scene.add(sun, sun.target);
     const solarModel = addVisibleSun(scene, sun, 360);
     // Stand on the left verge of the existing lakeside track, aimed down over it.
-    const beam = addStreetLamp(scene, [3.6, terrainHeight(3.6, 5), 5], 4.2, [0.75, 0, 0.1],
-      [4.9, terrainHeight(4.9, 7.5) + 0.04, 7.5], 950, 18);
+    const beam = addStreetLamp(scene, [8.2, terrainHeight(8.2, 13.5), 13.5], 4.2, [-0.6, 0, 0.2],
+      [6.4, terrainHeight(6.4, 10.6) + 0.04, 10.6], 950, 18);
     return { scene, sky, sunlight: { sun, model: solarModel, beam, density: 0.004, distance: 100, groundHeight: 0, heightFalloff: 0.1 }, setQuality: reflection.setQuality, dispose() { disposeScene(scene); reflection.target.dispose(); sky.dispose(); } };
   },
 };

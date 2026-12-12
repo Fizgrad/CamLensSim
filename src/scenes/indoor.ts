@@ -310,10 +310,12 @@ export const indoorScene: SceneDefinition = {
       const bendRadius = 0.032;
       const bend = Math.min(hanging / bendRadius, Math.PI / 2);
       const drop = bendRadius * (1 - Math.cos(bend)) + Math.max(0, hanging - bendRadius * Math.PI / 2);
-      const ripple = Math.sin(x * 64 + along * 3) + 0.35 * Math.sin(x * 101 - along * 5);
+      const ripple = Math.sin(x * 58 + along * 2.2) + 0.42 * Math.sin(x * 94 - along * 4.4)
+        + 0.18 * Math.sin(x * 31 + drop * 11);
       const folds = 0.004 + 0.014 * THREE.MathUtils.smoothstep(drop, 0, 0.30);
+      const surfaceFolds = 0.002 + 0.022 * THREE.MathUtils.smoothstep(drop, 0, 0.30);
       const z = Math.min(along, edge) + (bendRadius + ripple * folds) * Math.sin(bend);
-      clothPosition.setXYZ(i, x, TABLE_TOP + 0.010 + ripple * folds * Math.cos(bend) - drop, z);
+      clothPosition.setXYZ(i, x, TABLE_TOP + 0.010 + ripple * surfaceFolds * Math.cos(bend) - drop, z);
     }
     clothGeometry.computeVertexNormals();
     const cloth = new THREE.Mesh(clothGeometry, linenMaterial);
@@ -362,7 +364,7 @@ export const indoorScene: SceneDefinition = {
     );
     const random = seededRandom(9127);
     const vaseMouth = new THREE.Vector3(-0.18, TABLE_TOP + 0.57, -0.05);
-    const stemCount = 9;
+    const stemCount = 12;
     for (let s = 0; s < stemCount; s++) {
       const angle = (s / stemCount) * Math.PI * 2 + random() * 0.5;
       const reach = 0.85 + random() * 0.42;
@@ -390,7 +392,7 @@ export const indoorScene: SceneDefinition = {
       const curve = new THREE.QuadraticBezierCurve3(start, control, tip);
       const tube = new THREE.TubeGeometry(curve, 22, 0.0042, 5, false);
       stemGeometries.push(tube);
-      const leaves = 15;
+      const leaves = 18;
       for (let i = 0; i < leaves; i++) {
         const t = 0.2 + (i / (leaves - 1)) * 0.74;
         const point = curve.getPoint(t);
@@ -404,7 +406,7 @@ export const indoorScene: SceneDefinition = {
         const color = new THREE.Color().setHSL(
           0.2 + hueShift * 0.06,
           0.2 + random() * 0.14,
-          0.24 + random() * 0.12,
+          0.29 + random() * 0.13,
         );
         const colors = new Float32Array(leaf.attributes.position.count * 3);
         for (let v = 0; v < leaf.attributes.position.count; v++) {
@@ -413,7 +415,7 @@ export const indoorScene: SceneDefinition = {
           colors[v * 3 + 2] = color.b;
         }
         leaf.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-        const scale = 0.072 + random() * 0.036;
+        const scale = 0.083 + random() * 0.042;
         const matrix = new THREE.Matrix4();
         const quaternion = new THREE.Quaternion().setFromEuler(
           new THREE.Euler(

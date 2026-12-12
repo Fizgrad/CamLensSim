@@ -44,7 +44,7 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
         try {
           const instance = new Renderer(host.current, getScene(sceneId), setStatus, setTraceStatus);
           engine.current = instance;
-          (window as unknown as { __engine?: Renderer }).__engine = instance;
+          (window as unknown as { __engine?: InstanceType<typeof Renderer> }).__engine = instance;
           const current = latest.current;
           instance.update(
             current.parameters,

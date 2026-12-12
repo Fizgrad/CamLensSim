@@ -14,9 +14,9 @@ export const animalScene: SceneDefinition = {
   defaultPose: { x: 0, y: 2.13, z: 2.55, yawDeg: 0, pitchDeg: -1.5 },
   cameraNear: 0.04, cameraFar: 35,
   poseLimits: { ...DEFAULT_POSE_LIMITS, minZ: -1.5, maxZ: 7 },
-  defaultFocusPoint: { x: 0.0214, y: 2.1184, z: 0.0545 },
+  defaultFocusPoint: { x: 0.0368, y: 2.1226, z: 0.0207 },
   landmarks: [
-    { id: 'eye', label: '近侧眼睛', position: { x: 0.0214, y: 2.1184, z: 0.0545 } },
+    { id: 'eye', label: '近侧眼睛', position: { x: 0.0368, y: 2.1226, z: 0.0207 } },
     { id: 'body', label: '胸部羽毛', position: { x: 0.018, y: 2.05, z: 0.055 } },
     { id: 'tail', label: '尾羽', position: { x: -0.073, y: 2.036, z: -0.070 } },
     { id: 'bokeh', label: '林间光隙', position: { x: -0.9, y: 2.4, z: -4.2 } },
@@ -88,13 +88,13 @@ export const animalScene: SceneDefinition = {
     scene.add(leafSpray([[0.9, 2.7, 0.6], [1.4, 2.8, 0.4], [1.9, 2.9, 0.1]], 6822, green, 65, 0.16));
     // Crusted lichen and moss tuft geometry sit on the actual perch surface.
     const moss = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1),
-      new THREE.MeshStandardMaterial({ color: '#7f8950', roughness: 1 }), 600);
+      new THREE.MeshStandardMaterial({ color: '#5f6b3e', roughness: 1 }), 260);
     for (let i = 0; i < moss.count; i++) {
       const t = rand(), p = branchCurve.getPointAt(t), angle = rand() * Math.PI;
       const radius = perchRadius(t) - 0.0007;
       transform.position.set(p.x, p.y + perchLift + Math.sin(angle) * radius, p.z + Math.cos(angle) * radius);
       transform.rotation.set(Math.PI / 2 - angle, 0, (rand() - 0.5) * 0.7);
-      transform.scale.set(0.003 + rand() * 0.008, 0.0008 + rand() * 0.0013, 0.002 + rand() * 0.004);
+      transform.scale.set(0.0025 + rand() * 0.006, 0.0006 + rand() * 0.0010, 0.0018 + rand() * 0.003);
       transform.updateMatrix();
       moss.setMatrixAt(i, transform.matrix);
     }

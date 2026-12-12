@@ -5,11 +5,12 @@ import { createSurface, fbm2D } from './textures';
 import { anatomicalHead } from './anatomicalHead';
 import { organicGeometry } from './organicGeometry';
 import { addPortraitHair } from './portraitHair';
+import { seededRandom } from './helpers';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
 /** Elliptical garment with a continuous silhouette and small sewn folds. */
-function garment(profile: Array<[number, number, number]>, folds: number, depthOffset = 0) {
+function garment(profile: Array<[number, number, number]>, folds: number, depthOffset = 0, bust = 0) {
   const positions: number[] = [], uvs: number[] = [], indices: number[] = [];
   const ringSegments = 96, rows = 80;
   const width = new THREE.SplineCurve(profile.map(([y, w]) => new THREE.Vector2(y, w)));
@@ -19,7 +20,8 @@ function garment(profile: Array<[number, number, number]>, folds: number, depthO
     for (let j = 0; j <= ringSegments; j++) {
       const a = j / ringSegments * Math.PI * 2;
       const fold = 1 + Math.sin(a * folds + t * 1.5) * 0.012;
-      positions.push(Math.cos(a) * p.y * fold, p.x, Math.sin(a) * d * fold + depthOffset);
+      const swell = Math.max(0, Math.sin(a)) * bust * Math.exp(-(((p.x - 1.285) / 0.06) ** 2));
+      positions.push(Math.cos(a) * p.y * fold, p.x, Math.sin(a) * d * fold + depthOffset + swell);
       uvs.push(j / ringSegments, t);
       if (row < rows && j < ringSegments) {
         const v = row * (ringSegments + 1) + j;
@@ -77,25 +79,30 @@ function articulatedHand(parent: THREE.Object3D, wrist: THREE.Vector3, direction
   skin: THREE.Material, nails: THREE.Material, raised: boolean) {
   const hand = new THREE.Group(); hand.name = raised ? 'raised-articulated-hand' : 'resting-articulated-hand';
   hand.position.copy(wrist); hand.quaternion.setFromUnitVectors(V(0, 1, 0), direction);
+  hand.rotateY(raised ? -0.55 : 0.12);
   parent.add(hand);
   const model = createModeling(hand);
-  // The palm broadens into the knuckles and narrows smoothly into the wrist.
-  anatomy(hand, [V(0, -0.014, 0), V(0, 0.016, 0), V(0, 0.041, 0.001), V(0, 0.055, 0.002)],
-    [[0.015, 0.016], [0.020, 0.0115], [0.024, 0.010], [0.019, 0.008]], skin, 'sculpted-palm');
-  const lengths = [0.045, 0.052, 0.048, 0.037];
+  // Palm broadens into the knuckles and narrows into the wrist, with a thenar pad.
+  anatomy(hand, [V(0, -0.016, 0), V(0, 0.004, 0.001), V(0, 0.028, 0.002), V(0, 0.044, 0.002)],
+    [[0.014, 0.012], [0.019, 0.010], [0.022, 0.009], [0.017, 0.007]], skin, 'sculpted-palm');
+  model.ellipsoid(skin, [0.013, 0.010, 0.005], [0.010, 0.017, 0.009], 24);
+  const lengths = [0.038, 0.043, 0.040, 0.031];
   for (let i = 0; i < 4; i++) {
-    const x = (i - 1.5) * 0.0115, length = lengths[i];
-    const y = 0.043 - Math.abs(i - 1.2) * 0.003;
-    const curl = raised ? 0.006 + i * 0.001 : 0.015 + i * 0.001;
-    anatomy(hand, [V(x, y, 0), V(x * 1.06, y + length * 0.42, -curl * 0.2),
-      V(x * 1.08, y + length * 0.78, -curl * 0.65), V(x * 1.07, y + length, -curl)],
-    [[0.0053, 0.0051], [0.0049, 0.0047], [0.0042, 0.004], [0.0009, 0.0011]], skin, `finger-${i}`);
-    const nail = model.ellipsoid(nails, [x * 1.075, y + length * 0.86, -curl * 0.72 + 0.0034], [0.0031, 0.0052, 0.00065], 12);
-    nail.rotation.x = -0.25;
+    const x = (i - 1.5) * 0.0098, length = lengths[i];
+    const y = 0.041 - Math.abs(i - 1.2) * 0.0025;
+    const curl = raised ? 0.010 + i * 0.0012 : 0.020 + i * 0.0015;
+    const spread = (i - 1.5) * 0.0012;
+    anatomy(hand, [V(x, y, 0.001), V(x + spread, y + length * 0.42, -curl * 0.22),
+      V(x + spread * 1.4, y + length * 0.78, -curl * 0.72), V(x + spread * 1.6, y + length, -curl * 1.1)],
+    [[0.0046, 0.0042], [0.0041, 0.0037], [0.0034, 0.0031], [0.0010, 0.0012]], skin, `finger-${i}`);
+    const nail = model.ellipsoid(nails, [x + spread * 1.6, y + length * 0.90, -curl * 0.88 + 0.0031],
+      [0.0027, 0.0041, 0.0006], 12);
+    nail.rotation.x = -0.35;
   }
-  anatomy(hand, [V(-0.015, 0.012, 0), V(-0.031, 0.025, 0.003), V(-0.035, 0.041, -0.001), V(-0.031, 0.051, -0.006)],
-    [[0.009, 0.009], [0.007, 0.006], [0.005, 0.0045], [0.001, 0.001]], skin, 'opposed-thumb');
-  model.ellipsoid(nails, [-0.032, 0.044, 0.0028], [0.0035, 0.0048, 0.0006], 12);
+  anatomy(hand, [V(-0.016, 0.004, 0.003), V(-0.028, 0.018, 0.004), V(-0.031, 0.034, 0.001), V(-0.025, 0.044, -0.004)],
+    [[0.008, 0.008], [0.0065, 0.006], [0.0050, 0.0046], [0.0012, 0.0014]], skin, 'opposed-thumb');
+  const thumbNail = model.ellipsoid(nails, [-0.028, 0.038, 0.0030], [0.0030, 0.0042, 0.0006], 12);
+  thumbNail.rotation.x = -0.4;
 }
 
 /** Parametric sheet used for the long straight back hair and the fringe. */
@@ -121,6 +128,100 @@ function sheetGeometry(rows: number, cols: number, point: (u: number, v: number)
   return geometry;
 }
 
+/** A point on the almond-shaped lid opening, in eye-local coordinates. */
+function lidPoint(upper: boolean, u: number, radius: number) {
+  const limit = Math.pow(Math.max(0, 1 - (u / 0.94) ** 2), 0.62);
+  const v = (upper ? 0.46 : -0.33) * limit - 0.045;
+  const z = Math.sqrt(Math.max(0, 1 - u * u - v * v)) * radius;
+  return new THREE.Vector3(u * radius, v * radius, z);
+}
+
+/** A skin bridge from the eyeball rim to the socket rim. Unlike a sphere shell,
+ * it sits in front of the deep socket and therefore actually covers the sclera. */
+function eyelidSheet(center: THREE.Vector3, radius: number, upper: boolean,
+  surfaceZ: (x: number, y: number) => number) {
+  const rows = 10, cols = 48;
+  const positions: number[] = [], uvs: number[] = [], indices: number[] = [];
+  const outerX = 0.0210, outerY = upper ? 0.0095 : 0.0085;
+  const colors: number[] = [];
+  const skinTone = new THREE.Color('#f1cdb4');
+  for (let r = 0; r <= rows; r++) for (let c = 0; c <= cols; c++) {
+    const u = -0.94 + (c / cols) * 1.88, t = r / rows;
+    const inner = lidPoint(upper, u, radius + 0.0012);
+    const ox = u * outerX;
+    const oy = (upper ? 1 : -1) * outerY * Math.sqrt(Math.max(0, 1 - (u * 0.98) ** 2))
+      + (upper ? 0.0012 : -0.0012);
+    const oz = surfaceZ(center.x + ox, center.y + oy) - center.z + 0.0004;
+    const bulge = (upper ? 0.0004 : 0.0002) * Math.sin(Math.PI * t);
+    const x = THREE.MathUtils.lerp(inner.x, ox, t);
+    const y = THREE.MathUtils.lerp(inner.y, oy, t) + (upper ? 0.0002 : -0.0001) * Math.sin(Math.PI * t);
+    const z = THREE.MathUtils.lerp(inner.z, oz, t) + bulge;
+    positions.push(x, y, z);
+    uvs.push(c / cols, t);
+    const shade = (upper ? 0.90 + t * 0.10 : 0.93 + t * 0.07) * (0.985 + 0.015 * Math.sin(u * 9));
+    colors.push(skinTone.r * shade, skinTone.g * shade, skinTone.b * shade);
+    if (r < rows && c < cols) {
+      const a = r * (cols + 1) + c;
+      indices.push(a, a + cols + 1, a + 1, a + 1, a + cols + 1, a + cols + 2);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/** Closed rim curve following the lid opening. */
+function lidRimCurve(radius: number) {
+  const points: THREE.Vector3[] = [];
+  for (let i = 0; i <= 40; i++) points.push(lidPoint(true, -0.94 + i / 40 * 1.88, radius));
+  for (let i = 40; i >= 0; i--) points.push(lidPoint(false, -0.94 + i / 40 * 1.88, radius));
+  return new THREE.CatmullRomCurve3(points, true, 'centripetal');
+}
+
+/** Tapered lash or hair strand. */
+function strand(points: Point[], radius: number, material: THREE.Material, sides = 6) {
+  return new THREE.Mesh(organicGeometry(points, points.map((_, i) => {
+    const t = i / (points.length - 1);
+    const r = radius * Math.pow(1 - t, 0.7) + 0.00003;
+    return [r, r];
+  }), 10, sides), material);
+}
+
+/** Solid lip cushion with a cupid's bow on the upper lip and a full lower lip. */
+function lipCushion(upper: boolean) {
+  const geometry = new THREE.SphereGeometry(1, 48, 28);
+  const position = geometry.attributes.position;
+  const width = upper ? 0.0168 : 0.0172;
+  const height = upper ? 0.0041 : 0.0056;
+  const depth = upper ? 0.0052 : 0.0060;
+  const colors: number[] = [];
+  const color = new THREE.Color(), border = new THREE.Color('#c9867c'), seam = new THREE.Color('#9c5751');
+  for (let i = 0; i < position.count; i++) {
+    let x = position.getX(i), y = position.getY(i), z = position.getZ(i);
+    const taper = 1 - 0.48 * x * x;
+    x *= width; y *= height * taper; z *= depth * taper;
+    const u = x / width;
+    if (upper) {
+      if (y > 0) y += (0.0012 * Math.exp(-(((Math.abs(u) - 0.32) / 0.26) ** 2))
+        - 0.0008 * Math.exp(-((u / 0.11) ** 2))) * (1 - u * u);
+    } else {
+      y -= 0.0007 * (1 - u * u);
+    }
+    if (z < 0) z *= 0.28;
+    position.setXYZ(i, x, y, z);
+    const seamness = THREE.MathUtils.clamp((upper ? -y : y) / height, 0, 1);
+    color.copy(border).lerp(seam, seamness * 0.85);
+    colors.push(color.r, color.g, color.b);
+  }
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 export function createPortraitModel() {
   const actor = new THREE.Group();
   actor.name = 'outdoor-portrait-model';
@@ -136,13 +237,11 @@ export function createPortraitModel() {
   const faceSkin = skin.clone();
   faceSkin.color.set('#ffffff');
   faceSkin.vertexColors = true;
-  const dark = new THREE.MeshStandardMaterial({ color: '#1d1614', roughness: 0.45 });
   const browMaterial = new THREE.MeshStandardMaterial({ color: '#292326', roughness: 0.6 });
-  const sclera = new THREE.MeshPhysicalMaterial({ color: '#f4ede6', roughness: 0.14, clearcoat: 0.6 });
+  const sclera = new THREE.MeshPhysicalMaterial({ color: '#ded4c8', roughness: 0.32, clearcoat: 0.25 });
   const limbalRing = new THREE.MeshPhysicalMaterial({ color: '#1e1410', roughness: 0.25, clearcoat: 0.8 });
-  const iris = new THREE.MeshPhysicalMaterial({ color: '#563a28', roughness: 0.18, clearcoat: 0.85 });
+  const iris = new THREE.MeshPhysicalMaterial({ color: '#3c2517', roughness: 0.22, clearcoat: 0.85 });
   const pupil = new THREE.MeshPhysicalMaterial({ color: '#070605', roughness: 0.04, clearcoat: 1 });
-  const cornea = new THREE.MeshPhysicalMaterial({ color: '#ffffff', transmission: 0.96, roughness: 0.03, ior: 1.376, clearcoat: 1.0, depthWrite: false });
   const eyeSpark = new THREE.MeshBasicMaterial({ color: '#fffdf8' });
   const eyeSparkSoft = new THREE.MeshBasicMaterial({ color: '#d2e4f0', transparent: true, opacity: 0.65 });
   const caruncle = new THREE.MeshStandardMaterial({ color: '#dc9089', roughness: 0.45 });
@@ -183,9 +282,10 @@ export function createPortraitModel() {
   torso.rotation.y = -0.06;
   actor.add(torso);
   const upper = createModeling(torso);
-  upper.mesh(garment([[0.985, 0.121, 0.079], [1.045, 0.114, 0.078], [1.12, 0.112, 0.079],
-    [1.21, 0.133, 0.094], [1.29, 0.151, 0.098], [1.35, 0.151, 0.080],
-    [1.391, 0.119, 0.059], [1.425, 0.047, 0.041]], 10), blouse).name = 'tailored-continuous-torso';
+  upper.mesh(garment([[0.985, 0.122, 0.080], [1.045, 0.112, 0.076], [1.10, 0.104, 0.072],
+    [1.16, 0.108, 0.076], [1.23, 0.126, 0.090], [1.29, 0.142, 0.100],
+    [1.34, 0.146, 0.092], [1.391, 0.116, 0.058], [1.425, 0.046, 0.040]], 10, 0, 0.016),
+    blouse).name = 'tailored-continuous-torso';
   upper.mesh(garment([[1.395, 0.100, 0.049], [1.425, 0.056, 0.040], [1.450, 0.035, 0.034]], 0), skin);
   // Tailored sailor collar: two continuous lapels lying against the blouse.
   for (const side of [-1, 1]) {
@@ -242,7 +342,7 @@ export function createPortraitModel() {
   }
 
   // ---------------------------------------------------------------- skirt ---
-  const skirt = new THREE.Mesh(pleatedSkirt(1.015, 0.675, 0.127, 0.205, 0.83, 24), navy);
+  const skirt = new THREE.Mesh(pleatedSkirt(1.015, 0.625, 0.127, 0.192, 0.83, 28), navy);
   skirt.castShadow = skirt.receiveShadow = true;
   actor.add(skirt);
   const waistband = new THREE.Mesh(new THREE.CylinderGeometry(0.124, 0.130, 0.05, 48), navyDark);
@@ -260,7 +360,7 @@ export function createPortraitModel() {
     const thigh = leg.hip.clone().lerp(leg.knee, 0.36).add(V(leg.side * 0.005, 0, -0.004));
     const calf = leg.knee.clone().lerp(leg.ankle, 0.38).add(V(leg.side * 0.004, 0, -0.009));
     anatomy(actor, [leg.hip, thigh, leg.knee, calf, leg.ankle],
-      [[0.072, 0.073], [0.068, 0.071], [0.039, 0.043], [0.045, 0.049], [0.023, 0.028]], skin, 'continuous-anatomical-leg');
+      [[0.070, 0.071], [0.066, 0.069], [0.048, 0.050], [0.050, 0.054], [0.023, 0.028]], skin, 'continuous-anatomical-leg');
     // Knee-high sock, with the cuff turned over just below the knee.
     const sockTop = leg.knee.clone().lerp(leg.ankle, 0.05);
     const sockAnkle = leg.ankle.clone().add(V(0, -0.039, 0.006));
@@ -288,17 +388,17 @@ export function createPortraitModel() {
     }
     shoeGeometry.computeVertexNormals();
     const shoe = new THREE.Mesh(shoeGeometry, leather);
-    shoe.scale.set(0.040, 0.035, 0.090);
+    shoe.scale.set(0.043, 0.038, 0.098);
     shoe.position.set(leg.ankle.x + leg.side * -0.004, 0.035, leg.ankle.z + 0.043);
     shoe.rotation.y = footAngle;
     shoe.castShadow = shoe.receiveShadow = true;
     actor.add(shoe);
-    const soleMesh = new THREE.Mesh(new RoundedBoxGeometry(0.081, 0.017, 0.178, 2, 0.007), sole);
+    const soleMesh = new THREE.Mesh(new RoundedBoxGeometry(0.086, 0.017, 0.190, 2, 0.007), sole);
     soleMesh.position.set(shoe.position.x, 0.008, shoe.position.z);
     soleMesh.rotation.y = footAngle;
     soleMesh.receiveShadow = true;
     actor.add(soleMesh);
-    const vamp = new THREE.Mesh(new RoundedBoxGeometry(0.052, 0.013, 0.055, 2, 0.005), sole);
+    const vamp = new THREE.Mesh(new RoundedBoxGeometry(0.056, 0.014, 0.060, 2, 0.005), sole);
     vamp.position.set(shoe.position.x, 0.052, shoe.position.z - 0.014);
     vamp.rotation.y = footAngle;
     actor.add(vamp);
@@ -307,9 +407,9 @@ export function createPortraitModel() {
   // ----------------------------------------------------------------- arms ---
   const armJoints = [
     // Near arm, raised so the fingers brush the hair beside the jaw.
-    { shoulder: V(-0.151, 1.358, 0.004), elbow: V(-0.268, 1.205, 0.042), wrist: V(-0.164, 1.423, 0.095), hand: V(-0.128, 1.469, 0.092) },
+    { shoulder: V(-0.151, 1.358, 0.004), elbow: V(-0.238, 1.190, 0.020), wrist: V(-0.118, 1.435, 0.068), hand: V(-0.078, 1.495, 0.048) },
     // Far arm, hand resting on the hip.
-    { shoulder: V(0.151, 1.358, 0.004), elbow: V(0.282, 1.186, -0.010), wrist: V(0.151, 1.057, 0.091), hand: V(0.125, 1.027, 0.108) },
+    { shoulder: V(0.151, 1.358, 0.004), elbow: V(0.245, 1.175, -0.010), wrist: V(0.132, 1.020, 0.070), hand: V(0.108, 0.995, 0.060) },
   ];
   for (const arm of armJoints) {
     const bicep = arm.shoulder.clone().lerp(arm.elbow, 0.48);
@@ -342,46 +442,129 @@ export function createPortraitModel() {
   const headGeometry = anatomicalHead();
   face.mesh(headGeometry, faceSkin).name = 'anatomical-face';
 
+  // A surface probe gives brow roots and lip volumes their exact facial depth.
+  const probe = new THREE.Mesh(headGeometry);
+  probe.updateMatrixWorld(true);
+  const raycaster = new THREE.Raycaster();
+  const surfaceZ = (x: number, y: number) => {
+    raycaster.set(V(x, y, 0.25), V(0, 0, -1));
+    const hit = raycaster.intersectObject(probe, false)[0];
+    return hit ? hit.point.z : 0.06;
+  };
+  const lidSkin = skin.clone();
+  lidSkin.color.set('#ffffff');
+  lidSkin.vertexColors = true;
+  lidSkin.side = THREE.DoubleSide;
+  const lashMaterial = new THREE.MeshStandardMaterial({ color: '#1b1310', roughness: 0.5 });
+  const lidEdge = skin.clone();
+  lidEdge.color.set('#d9ab94');
+  lidEdge.vertexColors = false;
+  const browHair = browMaterial.clone();
+  browHair.roughness = 0.62;
+  const browRandom = seededRandom(90210);
+  const lipSurface = lipMaterial.clone();
+  lipSurface.color.set('#ffffff');
+  lipSurface.vertexColors = true;
+  lipSurface.side = THREE.FrontSide;
+
   for (const side of [-1, 1]) {
-    face.ellipsoid(sclera, [side * 0.031, 0.019, 0.0615], [0.016, 0.0064, 0.0100], 40);
-    face.ellipsoid(limbalRing, [side * 0.031 + 0.0005, 0.019, 0.0710], [0.0057, 0.0057, 0.0014], 32);
-    face.ellipsoid(iris, [side * 0.031 + 0.0005, 0.019, 0.0713], [0.0053, 0.0053, 0.0014], 32);
-    face.ellipsoid(pupil, [side * 0.031 + 0.0005, 0.019, 0.0723], [0.0023, 0.0025, 0.0008], 24);
-    face.ellipsoid(cornea, [side * 0.031 + 0.0005, 0.019, 0.0720], [0.0056, 0.0056, 0.0018], 28);
-    face.ellipsoid(caruncle, [side * 0.0175, 0.0185, 0.0655], [0.0016, 0.0018, 0.0018], 12);
-    const spark = new THREE.Mesh(new THREE.SphereGeometry(0.0011, 10, 8), eyeSpark);
-    spark.position.set(side * 0.031 + 0.0024, 0.0212, 0.0736);
-    head.add(spark);
-    const spark2 = new THREE.Mesh(new THREE.SphereGeometry(0.00065, 8, 6), eyeSparkSoft);
-    spark2.position.set(side * 0.031 - 0.0019, 0.0171, 0.0734);
-    head.add(spark2);
-    const upper: Point[] = [], lower: Point[] = [], brow: Point[] = [], wing: Point[] = [], aegyoSal: Point[] = [], crease: Point[] = [];
-    for (let i = 0; i <= 20; i++) {
-      const t = i / 20, x = side * 0.031 + (t - 0.5) * 0.033;
-      const tilt = side * (t - 0.5) * 0.002;
-      upper.push([x, 0.019 + Math.sin(t * Math.PI) * 0.0054 + tilt, 0.0602 + Math.sin(t * Math.PI) * 0.0122]);
-      lower.push([x, 0.019 - Math.sin(t * Math.PI) * 0.004 + tilt, 0.0602 + Math.sin(t * Math.PI) * 0.0112]);
-      aegyoSal.push([x, 0.0136 - Math.sin(t * Math.PI) * 0.0030 + tilt, 0.0612 + Math.sin(t * Math.PI) * 0.0094]);
-      crease.push([x, 0.0268 + Math.sin(t * Math.PI) * 0.0038 + tilt, 0.0618 + Math.sin(t * Math.PI) * 0.0096]);
-      brow.push([x, 0.0425 + Math.sin(t * Math.PI) * 0.0034, 0.0655 - Math.abs(t - 0.5) * 0.012]);
-      if (i >= 17) wing.push([side * (0.031 + 0.015 + (i - 17) * 0.0022), 0.0218 + (i - 17) * 0.0019,
-        0.0602 + Math.sin(t * Math.PI) * 0.0122]);
+    const center = V(side * 0.031, 0.019, 0.0555);
+    const R = 0.0122;
+    const eyeGroup = new THREE.Group();
+    eyeGroup.position.copy(center);
+    head.add(eyeGroup);
+
+    const eyeball = new THREE.Mesh(new THREE.SphereGeometry(R, 44, 30), sclera);
+    eyeball.scale.set(1, 0.95, 1);
+    eyeball.name = 'sculpted-eyeball';
+    eyeGroup.add(eyeball);
+    const limbal = new THREE.Mesh(new THREE.SphereGeometry(R + 0.0001, 40, 12, 0, Math.PI * 2, 0, 0.44).rotateX(Math.PI / 2), limbalRing);
+    eyeGroup.add(limbal);
+    const irisCap = new THREE.Mesh(new THREE.SphereGeometry(R + 0.0002, 40, 12, 0, Math.PI * 2, 0, 0.43).rotateX(Math.PI / 2), iris);
+    eyeGroup.add(irisCap);
+    const pupilCap = new THREE.Mesh(new THREE.SphereGeometry(R + 0.0003, 28, 8, 0, Math.PI * 2, 0, 0.18).rotateX(Math.PI / 2), pupil);
+    eyeGroup.add(pupilCap);
+    const spark = new THREE.Mesh(new THREE.SphereGeometry(0.0009, 10, 8), eyeSpark);
+    spark.position.set(side * -0.0018, 0.0024, R + 0.0012);
+    eyeGroup.add(spark);
+    const spark2 = new THREE.Mesh(new THREE.SphereGeometry(0.00055, 8, 6), eyeSparkSoft);
+    spark2.position.set(side * 0.0022, -0.0018, R + 0.0010);
+    eyeGroup.add(spark2);
+
+    // Skin lid shell with a real opening, a rounded rim and a lash line.
+    const lidRadius = R + 0.0014;
+    for (const upper of [true, false]) {
+      const lid = new THREE.Mesh(eyelidSheet(center, lidRadius, upper, surfaceZ), lidSkin);
+      lid.name = upper ? 'sculpted-upper-lid' : 'sculpted-lower-lid';
+      eyeGroup.add(lid);
     }
-    for (const lid of [-1, 1]) {
-      const patch = sheetGeometry(10, 40, (u, v) => {
-        const arch = Math.sin(u * Math.PI), x = side * 0.031 + (u - 0.5) * 0.033;
-        return V(x, 0.019 + lid * arch * ((lid > 0 ? 0.0054 : 0.004) + v * 0.009)
-          + side * (u - 0.5) * 0.002, 0.0602 + arch * (0.0122 - v * 0.009));
-      });
-      const eyelid = skin.clone(); eyelid.side = THREE.DoubleSide;
-      face.mesh(patch, eyelid).name = 'blended-anatomical-eyelid';
+    const rim = new THREE.Mesh(new THREE.TubeGeometry(lidRimCurve(lidRadius + 0.0002), 120, 0.0008, 8, true), lidEdge);
+    eyeGroup.add(rim);
+    const lashLine: Point[] = [];
+    for (let i = 0; i <= 24; i++) {
+      const p = lidPoint(true, -0.88 + i / 24 * 1.76, lidRadius + 0.0003);
+      lashLine.push([p.x, p.y + 0.0005, p.z + 0.0003]);
     }
-    face.tube(skin, upper, 0.0009, 28);
-    face.tube(skin, lower, 0.00065, 28);
-    // Lash line: thicker than the lid, with a small outer wing.
-    face.tube(dark, upper.map(([x, y, z]) => [x, y - 0.0003, z + 0.0005]), 0.0005, 28);
-    face.tube(dark, wing, 0.00035, 12);
-    face.tube(browMaterial, brow, 0.0013, 28);
+    const lashCurve = new THREE.CatmullRomCurve3(lashLine.map(([x, y, z]) => V(x, y, z)));
+    eyeGroup.add(new THREE.Mesh(new THREE.TubeGeometry(lashCurve, 48, 0.00028, 6, false), lashMaterial));
+
+    // Individual upper lashes, longest towards the outer corner.
+    for (let i = 0; i < 6; i++) {
+      const u = -0.45 + (i / 5) * 1.35;
+      const p = lidPoint(true, u, lidRadius + 0.0003);
+      const outward = side * u;
+      const length = 0.0025 + Math.max(0, outward) * 0.0032;
+      const lash = strand([
+        [p.x, p.y + 0.0002, p.z],
+        [p.x + side * 0.0012, p.y + length * 0.55, p.z + 0.0012],
+        [p.x + side * 0.0022, p.y + length, p.z + 0.0010],
+        [p.x + side * 0.0030, p.y + length * 1.25, p.z + 0.0002],
+      ], 0.0002, lashMaterial, 5);
+      eyeGroup.add(lash);
+    }
+    // Lower lashes are shorter and point down.
+    for (let i = 0; i < 5; i++) {
+      const u = -0.45 + (i / 4) * 0.9;
+      const p = lidPoint(false, u, lidRadius + 0.0002);
+      eyeGroup.add(strand([
+        [p.x, p.y - 0.0001, p.z],
+        [p.x + side * 0.0008, p.y - 0.0022, p.z + 0.0008],
+        [p.x + side * 0.0014, p.y - 0.0040, p.z + 0.0004],
+      ], 0.00022, lashMaterial, 4));
+    }
+
+    // Pink caruncle at the inner corner.
+    const caruncleMesh = new THREE.Mesh(new THREE.SphereGeometry(0.0017, 14, 10), caruncle);
+    caruncleMesh.position.set(-side * 0.0112, -0.0002, 0.0058);
+    caruncleMesh.scale.set(0.8, 1.1, 0.7);
+    eyeGroup.add(caruncleMesh);
+
+    // A soft brow body keeps the shape readable; fine hairs add the texture.
+    const browLine: Point[] = [];
+    for (let i = 0; i <= 14; i++) {
+      const t = i / 14;
+      const x = side * (0.0130 + t * 0.0355);
+      const arch = Math.sin(Math.min(1, t * 1.15) * Math.PI);
+      const y = 0.0340 + arch * 0.0030 - t * 0.0018;
+      browLine.push([x, y, surfaceZ(x, y) + 0.0006]);
+    }
+    head.add(new THREE.Mesh(new THREE.TubeGeometry(
+      new THREE.CatmullRomCurve3(browLine.map(([x, y, z]) => V(x, y, z))), 40, 0.00034, 6, false), browMaterial));
+    for (let i = 0; i < 18; i++) {
+      const t = i / 17;
+      const x = side * (0.0125 + t * 0.036);
+      const arch = Math.sin(Math.min(1, t * 1.18) * Math.PI);
+      const y = 0.0342 + arch * 0.0032 - t * 0.0018 + (browRandom() - 0.5) * 0.0013;
+      const z = surfaceZ(x, y) + 0.0007;
+      const length = 0.0055 + arch * 0.0042;
+      const rise = 0.24 + (1 - t) * 0.3;
+      head.add(strand([
+        [x, y, z],
+        [x + side * length * 0.55, y + length * rise * 0.55, z + 0.0002],
+        [x + side * length, y + length * rise, z + 0.0001],
+      ], 0.00019, browHair, 4));
+    }
+
     // Soft ear contours beneath side locks
     const earHelix: Point[] = [
       [side * 0.070, 0.036, -0.016],
@@ -394,25 +577,37 @@ export function createPortraitModel() {
     face.ellipsoid(skin, [side * 0.073, -0.015, -0.005], [0.004, 0.0055, 0.0035], 14);
   }
 
-  // Cupid's bow and lower vermilion blend into the face at the mouth corners.
-  lipMaterial.side = THREE.DoubleSide;
-  for (const side of [-1, 1]) {
-    face.mesh(sheetGeometry(12, 40, (u, v) => {
-      const x = u * 2 - 1, fullness = Math.pow(Math.max(0, 1 - x * x), 0.7);
-      const bow = side > 0 ? 0.0034 + 0.0015 * Math.exp(-(((Math.abs(x) - 0.3) / 0.22) ** 2)) : 0.0045;
-      return V(x * 0.017, -0.0435 + x * x * 0.0012 + side * v * bow * fullness,
-        0.0715 + fullness * (0.004 + Math.sin(v * Math.PI) * 0.0012 - v * 0.0015));
-    }), lipMaterial).name = 'sculpted-lip';
-  }
+  // Solid vermilion cushions with a cupid's bow and a dark seam.
+  const mouthY = -0.0435;
+  const mouthZ = surfaceZ(0, mouthY);
+  const upperLip = new THREE.Mesh(lipCushion(true), lipSurface);
+  upperLip.position.set(0, mouthY + 0.0020, mouthZ + 0.0010);
+  upperLip.name = 'sculpted-upper-lip';
+  head.add(upperLip);
+  const lowerLip = new THREE.Mesh(lipCushion(false), lipSurface);
+  lowerLip.position.set(0, mouthY - 0.0026, mouthZ + 0.0012);
+  lowerLip.name = 'sculpted-lower-lip';
+  head.add(lowerLip);
   face.tube(mouthMaterial, Array.from({ length: 25 }, (_, i): Point => {
     const t = i / 12 - 1;
-    return [t * 0.016, -0.0435 + t * t * 0.0012, 0.0716 + (1 - t * t) * 0.0041];
-  }), 0.0003, 28);
+    return [t * 0.0175, mouthY + t * t * 0.0012 + t * t * 0.0007, mouthZ + 0.0052 + (1 - t * t) * 0.0006];
+  }), 0.00032, 24);
+  for (const side of [-1, 1]) {
+    const corner = new THREE.Mesh(new THREE.SphereGeometry(0.0012, 10, 8), mouthMaterial);
+    corner.position.set(side * 0.0182, mouthY + 0.0004, mouthZ + 0.0038);
+    corner.scale.set(1.1, 0.7, 0.8);
+    head.add(corner);
+    const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.0015, 12, 8), caruncle);
+    nostril.position.set(side * 0.0054, -0.0168, 0.0792);
+    nostril.scale.set(1.1, 0.65, 0.7);
+    nostril.rotation.z = side * 0.25;
+    head.add(nostril);
+  }
 
   // Hair remains real, closed geometry in both raster and path-traced views.
   addPortraitHair(head, headGeometry);
 
   head.updateMatrixWorld(true);
-  const eyePoint = head.localToWorld(V(-0.0305, 0.019, 0.0735));
+  const eyePoint = head.localToWorld(V(-0.0305, 0.019, 0.0685));
   return { actor, eyePoint };
 }

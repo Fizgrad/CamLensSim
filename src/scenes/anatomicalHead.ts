@@ -10,7 +10,7 @@ export function anatomicalHead() {
   const packed = decode(asset.positions), packedIndices = decode(asset.indices);
   const positions = new Float32Array(asset.vertices * 3), uv = new Float32Array(asset.vertices * 2);
   const colors = new Float32Array(asset.vertices * 3), indices = new Uint16Array(asset.triangles * 3);
-  const base = new THREE.Color('#f0cbb2'), blush = new THREE.Color('#e59183'), noseTip = new THREE.Color('#e29587'), lips = new THREE.Color('#bf6860'), shadow = new THREE.Color('#bda49c');
+  const base = new THREE.Color('#f2ceb6'), blush = new THREE.Color('#df8a7c'), noseTip = new THREE.Color('#dd8f7f'), lips = new THREE.Color('#b8615a'), shadow = new THREE.Color('#b79c92');
   for (let i = 0; i < positions.length; i++) positions[i] = packed.getInt16(i * 2, true) * asset.quantization;
   for (let i = 0; i < indices.length; i++) indices[i] = packedIndices.getUint16(i * 2, true);
   const color = new THREE.Color();
@@ -23,11 +23,14 @@ export function anatomicalHead() {
     const nose = Math.exp(-((x / 0.010) ** 2) - ((y + 0.010) / 0.010) ** 2) * front;
     const lip = Math.exp(-((x / 0.022) ** 4) - ((y + 0.043) / 0.005) ** 4) * front;
     const eyeCrease = Math.exp(-(((Math.abs(x) - 0.031) / 0.017) ** 2) - ((y - 0.030) / 0.012) ** 2) * front;
+    const jaw = (1 - THREE.MathUtils.smoothstep(y, -0.075, -0.045)) * 0.5;
+    const forehead = THREE.MathUtils.smoothstep(y, 0.045, 0.075) * 0.25;
     color.copy(base)
-      .lerp(blush, cheek * 0.32)
-      .lerp(noseTip, nose * 0.18)
-      .lerp(lips, lip * 0.88)
-      .lerp(shadow, eyeCrease * 0.16);
+      .lerp(blush, cheek * 0.46)
+      .lerp(noseTip, nose * 0.22)
+      .lerp(lips, lip * 0.9)
+      .lerp(shadow, eyeCrease * 0.2 + jaw * 0.35)
+      .lerp(new THREE.Color('#f7dfc8'), forehead);
     color.toArray(colors, i * 3);
   }
   const geometry = new THREE.BufferGeometry();

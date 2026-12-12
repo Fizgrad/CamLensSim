@@ -49,24 +49,37 @@ export function foliageMaterial() {
     side: THREE.DoubleSide, normalScale: new THREE.Vector2(0.25, 0.25) });
 }
 
-/** Five softly cupped petals, with blush concentrated around the stamens. */
+/** Five softly cupped petals, with blush concentrated around the stamens.
+ * Lightweight cards keep thousands of blossoms inside the scene triangle budget. */
 export function blossomGeometry(petalCount = 5) {
   const geometries: THREE.BufferGeometry[] = [];
+  const rows = 3, cols = 2;
   for (let petal = 0; petal < petalCount; petal++) {
-    const geometry = new THREE.SphereGeometry(1, 8, 4);
-    const positions = geometry.attributes.position;
-    const colors: number[] = [];
+    const positions: number[] = [], colors: number[] = [], uvs: number[] = [], indices: number[] = [];
     const angle = petal / petalCount * Math.PI * 2;
     const color = new THREE.Color();
-    for (let i = 0; i < positions.count; i++) {
-      const x = positions.getX(i) * 0.46;
-      const y = positions.getY(i) * 0.62 + 0.52;
-      const z = positions.getZ(i) * 0.045 + y * y * 0.14;
-      positions.setXYZ(i, x * Math.cos(angle) - y * Math.sin(angle), x * Math.sin(angle) + y * Math.cos(angle), z);
-      color.set('#fff8f5').lerp(new THREE.Color('#ea7a93'), Math.max(0, 1 - y) * 0.62);
-      colors.push(color.r, color.g, color.b);
+    for (let r = 0; r <= rows; r++) {
+      const t = r / rows;
+      const width = 0.42 * Math.pow(Math.sin(Math.PI * (0.14 + t * 0.86)), 0.7);
+      for (let c = 0; c <= cols; c++) {
+        const x = (c / cols * 2 - 1) * width;
+        const y = 0.08 + t * 0.92;
+        const z = 0.10 * (1 - (x / 0.45) ** 2) + 0.06 * t * t;
+        positions.push(x * Math.cos(angle) - y * Math.sin(angle), x * Math.sin(angle) + y * Math.cos(angle), z);
+        color.set('#fff8f5').lerp(new THREE.Color('#ea7a93'), Math.max(0, 1 - y) * 0.7);
+        colors.push(color.r, color.g, color.b);
+        uvs.push(c / cols, t);
+        if (r < rows && c < cols) {
+          const i = r * (cols + 1) + c;
+          indices.push(i, i + 1, i + cols + 1, i + 1, i + cols + 2, i + cols + 1);
+        }
+      }
     }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.setIndex(indices);
     geometry.computeVertexNormals();
     geometries.push(geometry);
   }

@@ -1,3 +1,4 @@
+import { ViewfinderMeters } from './ViewfinderMeters';
 import { useEffect, useRef, useState } from 'react';
 import { useCameraControls } from '../controls/useCameraControls';
 import { formatAperture } from '../optics/calculate';
@@ -31,6 +32,30 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
   const [traceStatus, setTraceStatus] = useState('');
   const [status, setStatus] = useState<RendererStatus>('loading');
   const [focusPoint, setFocusPoint] = useState<{ x: number; y: number } | null>(null);
+  const [idle, setIdle] = useState(false);
+  const [immersive, setImmersive] = useState(false);
+  const [meters, setMeters] = useState(false);
+  const samples = traceStatus.match(/(\d+) \/ (\d+)/);
+  useEffect(() => {
+    if (!immersive) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const wake = () => {
+      setIdle(false);
+      clearTimeout(timer);
+      timer = setTimeout(() => setIdle(true), 2800);
+    };
+    wake();
+    window.addEventListener('pointermove', wake);
+    window.addEventListener('pointerdown', wake);
+    const exit = (event: KeyboardEvent) => { if (event.key === 'Escape') setImmersive(false); };
+    window.addEventListener('keydown', exit);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointermove', wake);
+      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('keydown', exit);
+    };
+  }, [immersive]);
   const drag = useRef<DragState | null>(null);
   const controls = useCameraControls(parameters.pose, dispatch, getScene(sceneId).poseLimits);
 
@@ -108,7 +133,7 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
   };
 
   return (
-    <div className="viewfinder-module">
+    <div data-idle={idle} className={`viewfinder-module${immersive ? " immersive" : ""}`}>
       <div className="viewer-toolbar">
         <div className="live-label">
           <span className={status === 'ready' ? 'status-dot' : 'status-dot muted'} />
@@ -162,13 +187,19 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
             <Icon name="reset" size={16} />
             <span>复位</span>
           </button>
+          <button className="tool-button" aria-label="测光辅助" title="直方图、俯仰角与曝光标尺"
+            aria-pressed={meters} onClick={() => setMeters(!meters)}><Icon name="meter" size={16} /><span>测光</span></button>
+          <button className="tool-button" aria-label="沉浸取景" title="沉浸取景 · Esc 退出"
+            aria-pressed={immersive} onClick={() => setImmersive(!immersive)}>
+            <Icon name={immersive ? 'close' : 'expand'} size={17} />
+          </button>
         </div>
       </div>
       <div className="viewer-stage">
         <div
           className="image-frame"
           data-testid="image-frame"
-          style={{ aspectRatio: `${sensor.widthMm} / ${sensor.heightMm}` }}
+          style={{ aspectRatio: sensor.widthMm / sensor.heightMm, "--aspect": sensor.widthMm / sensor.heightMm } as React.CSSProperties}
         >
           <div
             className="canvas-host"
@@ -250,7 +281,12 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
             {view.depthOfField ? 'DOF ON' : 'DOF OFF'}
             <span className="frame-mode">{parameters.constantExposure ? 'CE' : 'EV'}</span>
           </div>
-          {traceStatus && <div className="trace-status" role="status">{traceStatus}</div>}
+          {traceStatus && <div className="trace-status" role="status"
+            data-complete={!!samples && samples[1] === samples[2]}>
+            {traceStatus}
+            {samples && <progress value={Number(samples[1])} max={Number(samples[2])} />}
+          </div>}
+          {meters && status === 'ready' && engine.current && <ViewfinderMeters renderer={engine.current} />}
           <div className="center-focus" aria-hidden="true">
             +
           </div>
@@ -271,6 +307,10 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
             <span>
               {parameters.focusDistanceM === Infinity ? '∞' : parameters.focusDistanceM.toFixed(2)}
               <small>m</small>
+            </span>
+            <span className="hud-exposure">
+              {parameters.shutterSeconds >= 1 ? parameters.shutterSeconds + 's' : '1/' + Math.round(1 / parameters.shutterSeconds)}
+              {'  '}ISO {parameters.iso}
             </span>
             <span className="readout-manual">M</span>
           </div>

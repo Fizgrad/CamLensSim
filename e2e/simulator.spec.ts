@@ -17,7 +17,7 @@ test('renders real 3D, connects optics to controls, focuses and resets', async (
   const canvas = page.locator('canvas');
   await expect(canvas).toBeVisible();
   await expect(page.getByTestId('horizontal-fov')).toHaveText('39.6°');
-  await expect(page.getByTestId('total-dof')).toHaveText(/0\.\d+m/);
+  await expect(page.getByTestId('total-dof')).toHaveText('1.06m');
   const before = await canvas.screenshot({
     path: `test-results/${test.info().project.name}-default-view.png`,
   });
@@ -39,7 +39,7 @@ test('renders real 3D, connects optics to controls, focuses and resets', async (
   await canvas.click({ position: { x: rect.width * 0.7, y: rect.height * 0.16 } });
   await expect
     .poll(async () => Number(await page.getByLabel('对焦距离', { exact: true }).inputValue()))
-    .toBeGreaterThan(4.5);
+    .toBeGreaterThan(5.1);
   await page.getByRole('button', { name: '三分构图线' }).click();
   await expect(page.locator('.composition-grid')).toBeVisible();
   await page.getByRole('button', { name: '景深预览' }).click();

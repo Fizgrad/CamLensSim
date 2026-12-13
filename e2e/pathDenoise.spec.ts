@@ -38,7 +38,23 @@ test('path denoising preserves HDR without the float-linear extension', async ({
       const output = denoiser.targets.find((t: import('three').WebGLRenderTarget) => t.texture === texture);
       const pixels = new Float32Array(8 * 8 * 4);
       renderer.readRenderTargetPixels(output, 0, 0, 8, 8, pixels);
-      return { hasFloatLinear, finite: pixels.every(Number.isFinite),
+      // A fine reflected stripe has no counterpart in the flat raster guide.
+      // It should recover contrast as paths converge, even without float-linear.
+      material.fragmentShader = `void main() {
+        float stripe = step(3.0, gl_FragCoord.x) - step(5.0, gl_FragCoord.x);
+        gl_FragColor = vec4(vec3(0.2 + stripe * 0.6), 1.0);
+      }`;
+      material.needsUpdate = true;
+      renderer.setRenderTarget(source);
+      renderer.render(scene, new THREE.Camera());
+      const contrast = [28, 128, 512].map(samples => {
+        const filtered = denoiser.render(renderer, source, depth, guide, camera, samples);
+        const target = denoiser.targets.find((t: import('three').WebGLRenderTarget) => t.texture === filtered);
+        const row = new Float32Array(8 * 4);
+        renderer.readRenderTargetPixels(target, 0, 4, 8, 1, row);
+        return row[12] - row[4];
+      });
+      return { contrast, hasFloatLinear, finite: pixels.every(Number.isFinite),
         maxRelativeError: Math.max(...Array.from(pixels, (value, i) => Math.abs(value / [100000, 50000, 1, 1][i % 4] - 1))) };
     } finally {
       denoiser.dispose(); source.dispose(); guide.dispose(); depth.dispose();
@@ -46,6 +62,9 @@ test('path denoising preserves HDR without the float-linear extension', async ({
     }
   });
   expect(result.hasFloatLinear).toBe(false);
+  expect(result.contrast[1]).toBeGreaterThan(result.contrast[0]);
+  expect(result.contrast[2]).toBeGreaterThan(result.contrast[1]);
+  expect(result.contrast[2]).toBeGreaterThan(0.48);
   expect(result.finite).toBe(true);
   expect(result.maxRelativeError).toBeLessThan(0.00001);
   expect(errors).toEqual([]);

@@ -67,7 +67,14 @@ export function ParameterControl({
   return (
     <div className={`parameter ${disabled ? 'is-disabled' : ''}`}>
       <div className="parameter-heading">
-        <label htmlFor={`${id}-number`}>{label}</label>
+        <label htmlFor={`${id}-number`}>
+          {unit === 'f /' && <svg className="iris" viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="10" cy="10" r="9" fill="currentColor" />
+            <circle cx="10" cy="10" r={7 - progress * 6} fill="#17191b" />
+            {Array.from({ length: 7 }, (_, i) => <path key={i} stroke="#17191b" strokeWidth=".8"
+              d={`M10 ${3 + progress * 6} L17 4`} transform={`rotate(${i * 360 / 7} 10 10)`} />)}
+          </svg>}
+          {label}</label>
         <span className="number-field">
           {unit === 'f /' && <span>f/</span>}
           <input

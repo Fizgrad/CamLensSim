@@ -16,6 +16,7 @@ export class PathTracingDenoiser {
       tInput: { value: null }, tDepth: { value: null }, tGuide: { value: null },
       texel: { value: new THREE.Vector2() }, planes: { value: new THREE.Vector2() },
       stepSize: { value: 1 }, colorSigma: { value: 1 },
+      detail: { value: 0 }, passStrength: { value: 1 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -25,7 +26,7 @@ export class PathTracingDenoiser {
       varying vec2 vUv;
       uniform sampler2D tInput, tDepth, tGuide;
       uniform vec2 texel, planes;
-      uniform float stepSize, colorSigma;
+      uniform float stepSize, colorSigma, detail, passStrength;
       float depthAt(vec2 uv) {
         float d = texture2D(tDepth, uv).r;
         return planes.x * planes.y / (planes.y - d * (planes.y - planes.x));
@@ -53,7 +54,7 @@ export class PathTracingDenoiser {
         // Indirectly lit walls can alternate between dark and bright samples.
         // Estimate local noise rather than treating each dark sample as an edge.
         float deviation = sqrt(max(secondMoment - mean * mean, 0.0));
-        float sigma = max(colorSigma * (0.12 + denoiseLuminance(center)), deviation * 1.8);
+        float sigma = max(colorSigma * (0.12 + denoiseLuminance(center)), deviation * mix(1.8, 0.62, detail));
         vec3 sum = vec3(0.0); float weights = 0.0;
         for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
           vec2 offset = vec2(float(x), float(y)) * stepSize;
@@ -64,11 +65,11 @@ export class PathTracingDenoiser {
           float colorError = abs(denoiseLuminance(sampleColor) - denoiseLuminance(center));
           float weight = exp(-float(x * x + y * y) / 4.0
             - planeError / max(0.008, depth * 0.008)
-            - dot(deltaGuide, deltaGuide) / 0.025
+            - dot(deltaGuide, deltaGuide) / mix(0.025, 0.006, detail)
             - colorError / max(sigma, 0.001));
           sum += sampleColor * weight; weights += weight;
         }
-        gl_FragColor = vec4(sum / max(weights, 0.00001), 1.0);
+        gl_FragColor = vec4(mix(center, sum / max(weights, 0.00001), passStrength), 1.0);
       }
     `,
   });
@@ -85,8 +86,19 @@ export class PathTracingDenoiser {
     u.tDepth.value = depth; u.tGuide.value = guide;
     // Gradually relax filtering as more independent paths resolve fine detail.
     u.colorSigma.value = Math.max(0.22, 2.8 / Math.sqrt(Math.max(1, samples)));
+    // At convergence, fade the wide taps first. A fixed three-pass filter
+    // otherwise treats reflection detail absent from the raster guide as noise.
+    const detail = THREE.MathUtils.smoothstep(samples, 28, 128);
+    u.detail.value = detail;
     let texture = source.texture;
-    for (let pass = 0; pass < 3; pass++) {
+    const strengths = [
+      1 - 0.58 * THREE.MathUtils.smoothstep(samples, 128, 512),
+      1 - 0.92 * THREE.MathUtils.smoothstep(samples, 64, 256),
+      1 - THREE.MathUtils.smoothstep(samples, 28, 96),
+    ];
+    for (let pass = 0; pass < strengths.length; pass++) {
+      if (strengths[pass] === 0) break;
+      u.passStrength.value = strengths[pass];
       const target = this.targets[pass % 2];
       u.tInput.value = texture; u.stepSize.value = 1 << pass;
       renderer.setRenderTarget(target); this.quad.render(renderer);

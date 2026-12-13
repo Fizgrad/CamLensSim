@@ -194,7 +194,7 @@ export const prefilterShader = {
 
 const prefilterFunctions = /* glsl */ `
     uniform sampler2D tPrefilter1, tPrefilter2, tPrefilter3, tPrefilter4;
-    uniform vec2 prefilterSizes[4];
+    uniform vec2 prefilterTexels[4];
     float prefilterLevel(float gatherTexels) {
       return clamp(ceil(log2(max(gatherTexels, 1.0) / ${GATHER_TEXELS.toFixed(1)})), 0.0, 4.0);
     }
@@ -215,10 +215,10 @@ const prefilterFunctions = /* glsl */ `
         texture2D(SAMPLER, base + vec2(0.0, SIZE.y)), texture2D(SAMPLER, base + SIZE), fraction);
     vec4 prefiltered(vec2 uv, float level) {
       if (level < 0.5) return vec4(texture2D(tHalfColor, (floor(uv / halfTexel) + 0.5) * halfTexel).rgb, 1.0);
-      if (level < 1.5) { CHAIN_LEVEL(tPrefilter1, prefilterSizes[0].xy) }
-      if (level < 2.5) { CHAIN_LEVEL(tPrefilter2, prefilterSizes[1].xy) }
-      if (level < 3.5) { CHAIN_LEVEL(tPrefilter3, prefilterSizes[2].xy) }
-      CHAIN_LEVEL(tPrefilter4, prefilterSizes[3].xy)
+      if (level < 1.5) { CHAIN_LEVEL(tPrefilter1, prefilterTexels[0].xy) }
+      if (level < 2.5) { CHAIN_LEVEL(tPrefilter2, prefilterTexels[1].xy) }
+      if (level < 3.5) { CHAIN_LEVEL(tPrefilter3, prefilterTexels[2].xy) }
+      CHAIN_LEVEL(tPrefilter4, prefilterTexels[3].xy)
     }
 `;
 
@@ -260,7 +260,8 @@ export const foregroundShader = {
     void main() {
       float near = texture2D(tNearRadius, vUv).r;
       // The wide pass only extends a radius that already reached the first limit.
-      float gather = near > 27.0 ? max(near, texture2D(tNearRadiusWide, vUv).r) : near;
+      float wide = texture2D(tNearRadiusWide, vUv).r;
+      float gather = wide > 28.0 ? max(near, wide) : near;
       if (gather < 0.6) { gl_FragColor = vec4(0.0); return; }
       float centerDepth = texture2D(tCoc, vUv).g;
       float level = prefilterLevel(gather);
@@ -316,8 +317,10 @@ export const bokehShader = {
       float centerCoc = min(abs(centerInfo.r), maxRadius);
       if (centerCoc < 0.6) { gl_FragColor = vec4(center, 1.0); return; }
       bool reconstruct = centerInfo.r < -0.6;
-      float gather = (reconstruct ? maxRadius : centerCoc) * 0.5;
-      float level = prefilterLevel(gather);
+      // Only reveal the background within this pixel's actual defocus disk.
+      // A frame-wide search lets unrelated highlights lift opaque near surfaces.
+      float gather = centerCoc * 0.5;
+      float level = reconstruct ? 0.0 : prefilterLevel(gather);
       vec3 sum = reconstruct ? vec3(0.0) : center;
       float weightSum = reconstruct ? 0.0 : 1.0;
       for (int i = 0; i < 64; i++) {

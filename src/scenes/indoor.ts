@@ -95,8 +95,8 @@ export const indoorScene: SceneDefinition = {
     const plaster = registerTextures(createPlasterSurface());
     const wood = registerTextures(createWoodSurface());
     const linen = registerTextures(createLinenSurface());
-    const stoneware = registerTextures(createStonewareSurface(317, [0.58, 0.32, 0.19]));
-    const tealWare = registerTextures(createStonewareSurface(613, [0.14, 0.3, 0.27]));
+    const stoneware = registerTextures(createStonewareSurface(317, [0.79, 0.46, 0.28]));
+    const tealWare = registerTextures(createStonewareSurface(613, [0.23, 0.40, 0.29]));
     const ashWare = registerTextures(createStonewareSurface(827, [0.52, 0.5, 0.45]));
     const paper = registerTextures(createPaperSurface());
     const artworkTexture = createArtworkTexture();
@@ -134,17 +134,17 @@ export const indoorScene: SceneDefinition = {
       map: wood.map,
       normalMap: wood.normalMap,
       roughnessMap: wood.roughnessMap,
-      color: '#8b7a68',
+      color: '#f1d9b5',
       roughness: 1,
-      normalScale: new THREE.Vector2(0.6, 0.6),
+      normalScale: new THREE.Vector2(0.25, 0.25),
     });
     const linenMaterial = material({
       map: linen.map,
       normalMap: linen.normalMap,
       roughnessMap: linen.roughnessMap,
-      color: '#cfc2ac',
+      color: '#e4d5ba',
       roughness: 1,
-      normalScale: new THREE.Vector2(0.6, 0.6),
+      normalScale: new THREE.Vector2(0.25, 0.25),
       side: THREE.DoubleSide,
     });
     const stonewareMaterial = material({
@@ -303,8 +303,9 @@ export const indoorScene: SceneDefinition = {
     const clothGeometry = new THREE.PlaneGeometry(0.52, 1.65, 48, 80);
     const clothPosition = clothGeometry.attributes.position;
     for (let i = 0; i < clothPosition.count; i++) {
-      const x = clothPosition.getX(i) - 0.12;
-      const along = 0.40 - clothPosition.getY(i);
+      const across = clothPosition.getX(i);
+      const x = across - 0.20;
+      const along = 0.31 - clothPosition.getY(i) - 0.54 * across;
       const edge = Math.sqrt(0.825 ** 2 - x ** 2);
       const hanging = Math.max(0, along - edge);
       const bendRadius = 0.032;
@@ -312,7 +313,7 @@ export const indoorScene: SceneDefinition = {
       const drop = bendRadius * (1 - Math.cos(bend)) + Math.max(0, hanging - bendRadius * Math.PI / 2);
       const ripple = Math.sin(x * 58 + along * 2.2) + 0.42 * Math.sin(x * 94 - along * 4.4)
         + 0.18 * Math.sin(x * 31 + drop * 11);
-      const folds = 0.004 + 0.014 * THREE.MathUtils.smoothstep(drop, 0, 0.30);
+      const folds = 0.005 + 0.012 * THREE.MathUtils.smoothstep(drop, 0, 0.25);
       const surfaceFolds = 0.002 + 0.022 * THREE.MathUtils.smoothstep(drop, 0, 0.30);
       const z = Math.min(along, edge) + (bendRadius + ripple * folds) * Math.sin(bend);
       clothPosition.setXYZ(i, x, TABLE_TOP + 0.010 + ripple * surfaceFolds * Math.cos(bend) - drop, z);
@@ -324,6 +325,26 @@ export const indoorScene: SceneDefinition = {
     cloth.receiveShadow = true;
     scene.add(cloth);
     geometries.add(clothGeometry);
+    // Short linen tassels follow the deformed front hem, including its folds.
+    const fringe = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.00065, 0.00125, 1, 5),
+      linenMaterial, 224);
+    const thread = new THREE.Object3D(), yarn = seededRandom(6128);
+    const hemStart = clothPosition.count - clothGeometry.parameters.widthSegments - 1;
+    const next = new THREE.Vector3();
+    for (let i = 0; i < fringe.count; i++) {
+      const u = i / fringe.count * clothGeometry.parameters.widthSegments;
+      const j = hemStart + Math.floor(u);
+      thread.position.fromBufferAttribute(clothPosition, j)
+        .lerp(next.fromBufferAttribute(clothPosition, j + 1), u % 1);
+      const length = 0.013 + yarn() * 0.015;
+      thread.rotation.set((yarn() - 0.5) * 0.32, 0, Math.sin(u * 1.7) * 0.19);
+      thread.translateY(-length / 2);
+      thread.scale.y = length;
+      thread.updateMatrix();
+      fringe.setMatrixAt(i, thread.matrix);
+    }
+    fringe.receiveShadow = true;
+    scene.add(fringe);
 
     // -------------------------------------------------------------- vase -----
     const vaseProfile: Array<[number, number]> = [
@@ -342,8 +363,26 @@ export const indoorScene: SceneDefinition = {
       [0.072, 0.57],
       [0.068, 0.55],
     ];
-    const vaseGeometry = ceramicGeometry(vaseProfile);
-    const vase = add(vaseGeometry, stonewareMaterial, -0.18, TABLE_TOP + 0.006, -0.05);
+    // Shallow wheel-thrown rings fade out at the foot and glazed lip.
+    const vaseGeometry = ceramicGeometry(vaseProfile, 128);
+    const wall = vaseGeometry.attributes.position;
+    const glaze = new Float32Array(wall.count * 3);
+    const clay = new THREE.Color('#d49978'), ivory = new THREE.Color('#fff5df');
+    const tint = new THREE.Color();
+    for (let i = 0; i < wall.count; i++) {
+      const y = wall.getY(i);
+      const ring = Math.sin(y * 310 + 0.7 * Math.sin(y * 45));
+      const fade = THREE.MathUtils.smoothstep(y, 0.02, 0.08) * (1 - THREE.MathUtils.smoothstep(y, 0.43, 0.50));
+      const scale = 1 + ring * fade * 0.003;
+      wall.setXYZ(i, wall.getX(i) * scale, y, wall.getZ(i) * scale);
+      tint.copy(clay).lerp(ivory, THREE.MathUtils.smoothstep(y, 0.04, 0.39))
+        .multiplyScalar(1 + ring * fade * 0.045).toArray(glaze, i * 3);
+    }
+    vaseGeometry.computeVertexNormals();
+    vaseGeometry.setAttribute('color', new THREE.BufferAttribute(glaze, 3));
+    const vaseGlaze = stonewareMaterial.clone();
+    vaseGlaze.vertexColors = true;
+    const vase = add(vaseGeometry, vaseGlaze, -0.18, TABLE_TOP + 0.006, -0.05);
     vase.scale.set(1, 1, 0.95);
     addContactShadow(scene, contactTexture, -0.18, TABLE_TOP + 0.008, -0.05, 0.52, 0.52, 0.3);
 
@@ -376,7 +415,7 @@ export const indoorScene: SceneDefinition = {
         .add(
           new THREE.Vector3(
             Math.cos(angle) * (0.34 + random() * 0.22),
-            0.34 + random() * 0.3,
+            0.30 + random() * 0.26,
             Math.sin(angle) * (0.3 + random() * 0.2),
           ),
         );
@@ -507,16 +546,27 @@ export const indoorScene: SceneDefinition = {
     ];
     const bowlGeometry = ceramicGeometry(bowlProfile);
     add(bowlGeometry, brassMaterial, 0.42, TABLE_TOP + 0.004, 0.44);
-    const figMaterial = material({ color: '#5b4132', roughness: 0.55 });
-    for (const [fx, fz, scale] of [
-      [0.4, 0.42, 1],
-      [0.47, 0.47, 0.86],
+    const fruit = new THREE.SphereGeometry(0.059, 28, 20);
+    const skin = fruit.attributes.position;
+    for (let i = 0; i < skin.count; i++) {
+      const radius = Math.hypot(skin.getX(i), skin.getZ(i));
+      skin.setY(i, skin.getY(i) * (0.93 - 0.20 * Math.exp(-((radius / 0.018) ** 2))));
+    }
+    fruit.computeVertexNormals();
+    for (const [fx, fz, scale, color] of [
+      [0.36, 0.42, 0.91, '#d88838'], [0.47, 0.46, 0.86, '#e6a14b'],
+      [0.428, 0.355, 1.04, '#b64425'], [0.535, 0.379, 0.78, '#9d472b'],
     ] as const) {
-      const fig = new THREE.Mesh(new THREE.SphereGeometry(0.062 * scale, 24, 18), figMaterial);
-      fig.scale.y = 0.86;
-      fig.position.set(fx, TABLE_TOP + 0.078, fz);
+      const fig = new THREE.Mesh(fruit, material({ color, roughness: 0.54, clearcoat: 0.12 }));
+      fig.scale.setScalar(scale);
+      fig.position.set(fx, TABLE_TOP + 0.082, fz);
       fig.castShadow = true;
       fig.receiveShadow = true;
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.0012, 0.0024, 0.026, 7), stemMaterial);
+      stem.position.set(0.002, 0.052, 0);
+      stem.rotation.z = -0.31;
+      fig.add(stem);
+      fig.rotation.z = (fx - 0.42) * -3.5;
       scene.add(fig);
       geometries.add(fig.geometry);
     }
@@ -761,7 +811,7 @@ export const indoorScene: SceneDefinition = {
     blossomPoints.forEach((point, index) => {
       flowerTransform.position.copy(point);
       flowerTransform.rotation.set(random() * 6.28, random() * 6.28, random() * 6.28);
-      flowerTransform.scale.setScalar(0.005 + random() * 0.003);
+      flowerTransform.scale.setScalar(0.011 + random() * 0.005);
       flowerTransform.updateMatrix();
       flowers.setMatrixAt(index, flowerTransform.matrix);
     });
@@ -828,7 +878,7 @@ export const indoorScene: SceneDefinition = {
     });
 
     // -------------------------------------------------------------- lights ---
-    scene.add(new THREE.HemisphereLight('#e6eef5', '#6a5842', 0.6));
+    scene.add(new THREE.HemisphereLight('#fff4df', '#e9c69f', 2.1));
 
     const key = new THREE.DirectionalLight('#fff0d7', 4.5);
     key.name = 'atelier-afternoon-sunlight';
@@ -847,11 +897,18 @@ export const indoorScene: SceneDefinition = {
 
     const solarModel = addVisibleSun(scene, key, 48);
     // The canopy touches the ceiling's underside at y = 3.60 m.
-    const beam = addPendantLamp(scene, [-0.8, 3.6, -1.0], 1.4);
+    const beam = addPendantLamp(scene, [-0.8, 3.6, -1.0], 0.88, 32);
+    // The closed room blocks the sky over the camera-facing side of the set.
+    // A broad, fixed softbox gives the tracer a directly sampleable fill source.
+    const studioFill = new THREE.RectAreaLight('#fff2de', 1.95, 3.2, 2.1);
+    studioFill.name = 'atelier-softbox';
+    studioFill.position.set(-2.25, 2.22, 2.55);
+    studioFill.lookAt(0, 0.95, 0);
     return {
-      scene, sky,
+      scene, sky, studioFill,
       sunlight: { sun: key, model: solarModel, beam, density: 0.018, distance: 15, groundHeight: 0, heightFalloff: 0.16 },
       dispose() {
+        studioFill.dispose();
         disposeScene(scene);
         sky.dispose();
       },

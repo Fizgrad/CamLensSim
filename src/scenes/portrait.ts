@@ -5,24 +5,24 @@ import * as THREE from 'three';
 import { DEFAULT_POSE_LIMITS } from '../domain/camera';
 import type { SceneDefinition } from './types';
 import { createModeling, disposeScene, type Point } from './modeling';
-import { createPortraitModel } from './human';
-import { barkMaterial, branchGeometry, cherryTree, foliageMaterial, leafSpray, meadow } from './botanical';
+import { createPortraitModel, headRotation } from './human';
+import { barkMaterial, branchGeometry, cherryTree, blossomGeometry, foliageMaterial, leafSpray, meadow } from './botanical';
 import { makeBroadleafTree, seededRandom } from './helpers';
 import { createSurface, fbm2D } from './textures';
 
 const eye = new THREE.Vector3(-0.0305, 0.019, 0.0685)
-  .applyEuler(new THREE.Euler(0.015, -0.12, -0.10)).add(new THREE.Vector3(0, 1.556, 0.014));
+  .applyEuler(headRotation).add(new THREE.Vector3(0, 1.556, 0.014));
 const eyePoint = { x: eye.x, y: eye.y, z: eye.z };
 
 export const portraitScene: SceneDefinition = {
   id: 'portrait', name: '室外人像', subtitle: 'SPRING PORTRAIT · CLEAR AFTERNOON 16:00',
-  defaultPose: { x: -0.50, y: 0.95, z: 4.40, yawDeg: -6.8, pitchDeg: -0.95 },
+  defaultPose: { x: -0.08, y: 1.51, z: 1.46, yawDeg: -3.2, pitchDeg: -0.4 },
   cameraNear: 0.035, cameraFar: 65,
   poseLimits: { ...DEFAULT_POSE_LIMITS, minX: -6, maxX: 6, minZ: -3, maxZ: 9 },
   defaultFocusPoint: eyePoint,
   landmarks: [
     { id: 'eyes', label: '人物 · 眼睛', position: eyePoint },
-    { id: 'shoulder', label: '近景 · 衣袖', position: { x: -0.17, y: 1.34, z: 0.05 } },
+    { id: 'shoulder', label: '近景 · 衣袖', position: { x: -0.036, y: 1.34, z: 0.146 } },
     { id: 'blossom', label: '樱花枝', position: { x: -0.6, y: 1.92, z: -0.7 } },
     { id: 'path', label: '远景 · 林荫步道', position: { x: 0.9, y: 0.06, z: -7.5 } },
   ],
@@ -37,7 +37,7 @@ export const portraitScene: SceneDefinition = {
     const bark = barkMaterial(145);
     const green = foliageMaterial();
     // The canopy sits behind and above the subject, leaving the eye ray unobstructed.
-    for (const [x, z, height, seed] of [[-1.05, -1.2, 3.2, 714], [1.7, -4.4, 4.3, 862], [-2.4, -7.3, 5.0, 937]] as const) {
+    for (const [x, z, height, seed] of [[-1.28, -1.65, 3.2, 714], [0.90, -3.2, 3.1, 862], [-0.4, -5.8, 3.3, 937]] as const) {
       const tree = cherryTree(seed, height, bark);
       tree.position.set(x, -0.30, z);
       tree.rotation.y = seed * 0.04;
@@ -48,9 +48,35 @@ export const portraitScene: SceneDefinition = {
       tree.position.set(i % 2 ? 3.5 : -3, 0, -5 - i * 3);
       scene.add(tree);
     }
-    const bough: Point[] = [[-2, 1.32, -0.65], [-1.05, 1.77, -0.8], [0, 2.0, -1.0], [1.3, 2.16, -1.5]];
+    const bough: Point[] = [[-1.3, 1.14, -1.65], [-0.58, 1.62, -1.16], [0, 1.99, -1.0], [1.3, 2.16, -1.5]];
     mesh(branchGeometry(bough, 0.07, 0.012, 64), bark);
-    scene.add(leafSpray(bough, 641, green, 90, 0.075));
+    scene.add(leafSpray(bough, 641, green, 42, 0.046));
+    const bloom = new THREE.InstancedMesh(blossomGeometry(), new THREE.MeshPhysicalMaterial({
+      vertexColors: true, side: THREE.DoubleSide, roughness: 0.84, sheen: 0.36,
+      sheenColor: new THREE.Color('#ffd3df') }), 800);
+    const bud = new THREE.Object3D(), spray = seededRandom(529);
+    for (let i = 0; i < 20; i++) {
+      const x = -0.67 + i * 0.079, y = 1.62 + Math.min(0.37, (x + 0.58) * 0.64);
+      const twig: Point[] = [[x, y, -1.1], [x - 0.085, y + 0.08, -0.99],
+        [x + spray() * 0.28 - 0.22, y + spray() * 0.32 - 0.10, -0.91]];
+      mesh(branchGeometry(twig, 0.007, 0.001, 10), bark);
+      for (let j = 0; j < 40; j++) {
+        bud.position.fromArray(twig[1]).lerp(new THREE.Vector3(...twig[2]), spray());
+        bud.position.add(new THREE.Vector3(spray() - 0.5, spray() - 0.5, spray() - 0.5).multiplyScalar(0.15));
+        bud.rotation.set(spray() * 2, spray() * 3, spray() * 6);
+        bud.scale.setScalar(0.017 + spray() * 0.024);
+        bud.updateMatrix();
+        bloom.setMatrixAt(i * 40 + j, bud.matrix);
+      }
+    }
+    bloom.castShadow = bloom.receiveShadow = true;
+    scene.add(bloom);
+    // Dense hedge along the distant path breaks the flat horizon at eye level.
+    for (let i = 0; i < 12; i++) {
+      const x = -5 + i * 0.86;
+      scene.add(leafSpray([[x, 0.72, -8], [x + 0.44, 1.34, -8.6],
+        [x + 0.82, 1.8 + 0.19 * Math.sin(i), -8]], 861 + i, green, 175, 0.34));
+    }
     const groundSurface = createSurface({ size: 256, repeat: [12, 12], normalStrength: 1.7,
       height: (u, v) => fbm2D(u, v, 35, 35, 193),
       color: (_u, _v, h) => [0.32 + h * 0.25, 0.35 + h * 0.22, 0.21 + h * 0.17],
@@ -86,7 +112,7 @@ export const portraitScene: SceneDefinition = {
     petals.receiveShadow = true;
     scene.add(petals);
     scene.add(new THREE.HemisphereLight('#e5eef2', '#636c46', 0.9));
-    const sun = new THREE.DirectionalLight('#ffecd2', 3.4);
+    const sun = new THREE.DirectionalLight('#fff0df', 2.7);
     sun.name = 'portrait-sunlight';
     sun.position.set(-3.2, 5.5, -2);
     sun.target.position.set(0, 1.3, 0);
@@ -100,8 +126,8 @@ export const portraitScene: SceneDefinition = {
     scene.add(sun, sun.target);
     const solarModel = addVisibleSun(scene, sun, 48);
     // A park lantern on the right verge, behind the subject and clear of her outline.
-    const beam = addStreetLamp(scene, [1.85, -0.01, -3.2], 2.65, [-0.65, 0, 0.1],
-      [0.6, 0.03, -1.5], 220, 11);
+    const beam = addStreetLamp(scene, [3.4, -0.01, -3.2], 2.65, [-0.65, 0, 0.1],
+      [2.2, 0.03, -1.5], 220, 11);
     return { scene, sky, sunlight: { sun, model: solarModel, beam, density: 0.016, distance: 18, groundHeight: 0, heightFalloff: 0.28 }, dispose() { disposeScene(scene); sky.dispose(); } };
   },
 };

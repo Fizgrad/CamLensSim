@@ -22,6 +22,8 @@ export function DepthDiagram({ optics, sceneId }: { optics: OpticsResult; sceneI
     ...entries.map((entry) => (entry.distance ? entry.distance * 1.12 : 0)),
   );
   const position = (m: number) => Math.min(100, Math.max(0, (m / max) * 100));
+  const inRange = (distance: number | null) =>
+    distance !== null && distance >= optics.nearM && distance <= optics.farM;
   return (
     <section className="depth-module" aria-label="景深距离示意">
       <div className="depth-heading">
@@ -47,9 +49,15 @@ export function DepthDiagram({ optics, sceneId }: { optics: OpticsResult; sceneI
             }}
           />
           <div className="focus-marker" style={{ left: `${position(p.focusDistanceM)}%` }}>
-            <span>对焦 {formatDistance(p.focusDistanceM)}</span>
+            <span style={{ transform: `translateX(-${position(p.focusDistanceM)}%)` }}>
+              对焦 {formatDistance(p.focusDistanceM)}
+            </span>
             <i />
           </div>
+          {entries.map(({ mark, distance }) => distance !== null && (
+            <i key={mark.id} className={inRange(distance) ? 'depth-pin sharp' : 'depth-pin'}
+              title={mark.label} style={{ left: `${position(distance)}%` }} />
+          ))}
           {[0, 0.25, 0.5, 0.75, 1].map((t) => (
             <span className="distance-tick" key={t} style={{ left: `${t * 100}%` }}>
               <i />
@@ -58,14 +66,10 @@ export function DepthDiagram({ optics, sceneId }: { optics: OpticsResult; sceneI
           ))}
         </div>
         <div className="landmark-row">
-          {entries.map(({ mark, distance }, index) => (
+          {entries.map(({ mark, distance }) => (
             <button
               key={mark.id}
-              className="landmark"
-              style={{
-                left: `${distance ? position(distance) : 100}%`,
-                top: index % 2 === 0 ? 0 : 27,
-              }}
+              className={inRange(distance) ? 'landmark in-range' : 'landmark'}
               disabled={distance === null}
               onClick={() => dispatch({ type: 'focusAtPoint', point: mark.position })}
               title={distance === null ? '该物体位于相机后方' : `对焦到${mark.label}`}

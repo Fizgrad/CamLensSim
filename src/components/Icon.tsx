@@ -5,6 +5,8 @@ export type IconName =
   | 'camera'
   | 'lens'
   | 'focus'
+  | 'expand'
+  | 'meter'
   | 'grid'
   | 'reset'
   | 'help'
@@ -96,6 +98,8 @@ const paths: Record<IconName, React.ReactNode> = {
   close: <path d="m6 6 12 12M6 18 18 6" />,
   sound: <><path d="M11 4 6 8H3v8h3l5 4Z" /><path d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" /></>,
   muted: <><path d="M11 4 6 8H3v8h3l5 4Z" /><path d="m16 9 6 6m0-6-6 6" /></>,
+  expand: <path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6" />,
+  meter: <path d="M3 19h18M5 16v-4m4 4V5m4 11V9m4 7V7m4 9v-3" />,
   check: <path d="m5 12 4 4L19 6" />,
 };
 export function Icon({

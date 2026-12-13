@@ -137,7 +137,15 @@ describe('photographic scene construction', () => {
         const physicalSun = physical.scene.getObjectByName(volume.sun.name) as THREE.DirectionalLight;
         expect(physicalSun).toBeInstanceOf(ShapedAreaLight);
         expect(physical.solar.uniforms.physicalSolarDirection.value.distanceTo(volume.sun.position.clone().sub(volume.sun.target.position).normalize())).toBeLessThan(1e-10);
-        expect(physical.scene.children.filter(object => (object as THREE.Light).isLight)).toHaveLength(2);
+        const lights = physical.scene.children.filter(object => (object as THREE.Light).isLight);
+        expect(lights).toHaveLength(definition.id === 'indoor' ? 3 : 2);
+        if (definition.id === 'indoor') {
+          const fill = physical.scene.getObjectByName('atelier-softbox') as THREE.RectAreaLight;
+          expect(fill).toBeInstanceOf(THREE.RectAreaLight);
+          expect(fill.position.equals(instance.studioFill!.position)).toBe(true);
+          expect(fill.getWorldDirection(new THREE.Vector3()).negate()
+            .dot(new THREE.Vector3(0, 0.95, 0).sub(fill.position).normalize())).toBeGreaterThan(0.999);
+        }
         const fixture = instance.scene.getObjectByName(beam.userData.fixture)!;
         expect(fixture).toBeInstanceOf(THREE.Group);
         expect(fixture.userData.fixtureType).toBe(definition.id === 'indoor' ? 'pendant' : 'street');

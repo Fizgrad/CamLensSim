@@ -17,25 +17,33 @@ export function terrainHeight(x: number, z: number): number {
   const shore = THREE.MathUtils.smoothstep(distance, 0.74, 1.0);
   const hills = Math.max(-0.25, 0.7 + 1.4 * Math.sin(x * 0.07 + 1.3) * Math.cos(z * 0.06)
     + 0.35 * Math.sin(x * 0.31 + z * 0.19) + 0.12 * Math.cos(x * 0.7 - z * 0.53));
-  return THREE.MathUtils.lerp(-2.2, hills, shore);
+  // A low gravel shelf exposes the reflection. The foreground rises gradually
+  // towards the camera, with taller banks either side of the water.
+  const slope = THREE.MathUtils.smoothstep(z, -9, 20);
+  const meadow = -0.48 + 3.2 * slope + (0.06 + 0.16 * slope) * hills;
+  const nearBank = THREE.MathUtils.smoothstep(z, -26, -10)
+    * (1 - THREE.MathUtils.smoothstep(Math.abs(x - 3), 9, 30));
+  const farSlope = THREE.MathUtils.smoothstep(-z, 80, 147)
+    * (4 + 10 * THREE.MathUtils.smoothstep(x, -34, 49) + hills);
+  return THREE.MathUtils.lerp(-2.2, THREE.MathUtils.lerp(hills, meadow, nearBank) + farSlope, shore);
 }
 
 export const outdoorScene: SceneDefinition = {
   id: 'outdoor', name: '室外高山湖畔', subtitle: 'ALPINE LAKESIDE · CLEAR AFTERNOON 16:00',
-  defaultPose: { x: 1.8, y: 4.4, z: 18, yawDeg: 2.5, pitchDeg: 3.2 },
+  defaultPose: { x: 1.8, y: 4.36, z: 18, yawDeg: 1.2, pitchDeg: -1.45 },
   cameraNear: 0.10, cameraFar: 460,
   poseLimits: OUTDOOR_POSE_LIMITS,
-  defaultFocusPoint: { x: -3.3, y: 3.4, z: -1.5 },
+  defaultFocusPoint: { x: -2.9, y: 3.4, z: 2 },
   landmarks: [
     { id: 'foreground', label: '前景 · 野花', position: { x: -1.2, y: terrainHeight(-1.2, 12) + 0.4, z: 12 } },
-    { id: 'tree', label: '中景 · 桦树', position: { x: -3.3, y: 3.4, z: -1.5 } },
+    { id: 'tree', label: '中景 · 桦树', position: { x: -2.9, y: 3.4, z: 2 } },
     { id: 'lake', label: '湖面', position: { x: 3, y: -0.8, z: -46 } },
-    { id: 'mountain', label: '远山', position: { x: -6, y: 32, z: -130 } },
+    { id: 'mountain', label: '远山', position: { x: 34, y: 53, z: -320 } },
   ],
   create() {
     const scene = new THREE.Scene();
     // Clear alpine air retains a little blue atmospheric perspective at long distances.
-    scene.fog = new THREE.FogExp2('#aacfea', 0.0011);
+    scene.fog = new THREE.FogExp2('#aacfea', 0.00158);
     const sky = applyAfternoonSky(scene, 'outdoor');
     const { mesh } = createModeling(scene);
     const rand = seededRandom(20240721);
@@ -90,7 +98,7 @@ export const outdoorScene: SceneDefinition = {
       const angle = rand() * Math.PI * 2;
       const x = 3 + Math.cos(angle) * (31 + rand() * 5);
       const z = -46 + Math.sin(angle) * (35 + rand() * 4);
-      const size = 0.2 + rand() * 0.8;
+      const size = 0.10 + rand() * 0.46;
       stone.position.set(x, terrainHeight(x, z), z);
       stone.scale.set(1.5, 0.5, 0.8 + rand()).multiplyScalar(size);
       stone.rotation.set(rand(), rand() * 6.28, rand());
@@ -105,7 +113,7 @@ export const outdoorScene: SceneDefinition = {
     const trunkMaterial = barkMaterial(112);
     const leafMaterial = foliageMaterial();
     const pineMaterial = new THREE.MeshStandardMaterial({ color: '#7f9474', roughness: 0.94 });
-    for (const [x, z, height] of [[-4.8, 3.0, 8.5], [-7, -4, 7.7], [-9, -1, 5.2], [13, -11, 5.4]] as const) {
+    for (const [x, z, height] of [[-2.9, 2.0, 8.9], [-3.9, -5, 6.6], [-5.8, -2, 5.2], [8.1, -5, 4.1]] as const) {
       const tree = makeBroadleafTree(height, Math.floor(rand() * 1e7), birch, leafMaterial);
       tree.position.set(x, terrainHeight(x, z), z);
       tree.rotation.y = rand() * 6.28;
@@ -122,12 +130,33 @@ export const outdoorScene: SceneDefinition = {
         x = 3 + Math.cos(angle) * 34 * setback;
         z = -46 - Math.sin(angle) * 38 * setback;
       }
-      const tree = makePine(3 + rand() * 6, 10000 + i, trunkMaterial, pineMaterial);
+      const tree = makePine(1.8 + rand() * 3.7, 10000 + i, trunkMaterial, pineMaterial);
       tree.position.set(x, terrainHeight(x, z), z);
       scene.add(tree);
     }
-    const pathCenter = (z: number) => 3.5 + Math.sin(z * 0.15) * 2;
-    scene.add(meadow(terrainHeight, 492, [-15, 17, 4, 17], 18000,
+    // Stagger distant conifer silhouettes in groves along the rising far shore.
+    const firGeometry = new THREE.LatheGeometry([
+      [0.025, 0], [0.025, 0.12], [0.18, 0.12], [0.09, 0.37], [0.15, 0.32],
+      [0.066, 0.61], [0.105, 0.53], [0.04, 0.79], [0.062, 0.73], [0, 1],
+    ].map(([r, y]) => new THREE.Vector2(r, y)), 6);
+    const firs = new THREE.InstancedMesh(firGeometry, pineMaterial, 920);
+    const fir = new THREE.Object3D(), groveRandom = seededRandom(519);
+    const shade = new THREE.Color('#203d34'), light = new THREE.Color('#8b9856');
+    for (let i = 0; i < firs.count; i++) {
+      const grove = Math.floor(i / 23);
+      const x = 43 * Math.sin(grove * 2.4) + (groveRandom() - 0.5) * 16;
+      const z = -96 - 36 * Math.sin(grove * 1.4) ** 2 + (groveRandom() - 0.5) * 16;
+      fir.position.set(x, terrainHeight(x, z) - 0.18, z);
+      fir.rotation.y = 6.28 * groveRandom();
+      fir.scale.setScalar(1.7 + 3.6 * groveRandom());
+      fir.updateMatrix();
+      firs.setMatrixAt(i, fir.matrix);
+      firs.setColorAt(i, color.copy(shade).lerp(light, groveRandom() ** 2));
+    }
+    firs.receiveShadow = true;
+    scene.add(firs);
+    const pathCenter = (z: number) => 4.0 - 1.95 * Math.sin(z * 0.17);
+    scene.add(meadow(terrainHeight, 492, [-8, 10, -7, 15], 18000,
       (x, z) => Math.abs(x - pathCenter(z)) - 0.575));
     // Meadow blades are batched; the central sightline to the water stays open.
     const grass = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
@@ -139,14 +168,23 @@ export const outdoorScene: SceneDefinition = {
     const flowerMaterial = new THREE.MeshPhysicalMaterial({ color: '#ffffff', vertexColors: true, side: THREE.DoubleSide, roughness: 0.72, sheen: 0.4, sheenColor: new THREE.Color('#fff2e0') });
     const wildflowers = new THREE.InstancedMesh(blossomGeometry(), flowerMaterial, 900);
     const transform = new THREE.Object3D();
+    const stems = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.002, 0.004, 1, 4),
+      new THREE.MeshStandardMaterial({ color: '#536339', roughness: 0.96 }), wildflowers.count);
     for (let i = 0; i < wildflowers.count; i++) {
-      const x = -12 + rand() * 26, z = 6 + rand() * 11;
+      const x = -6 + rand() * 14, z = -6 + rand() * 16;
       const track = pathCenter(z);
-      transform.position.set(x, terrainHeight(x, z) + 0.12 + rand() * 0.23, z);
+      const height = 0.095 + rand() * 0.115;
+      const base = terrainHeight(x, z);
+      transform.position.set(x, base + height, z);
       transform.rotation.set(-Math.PI / 2 + rand() * 0.7, rand() * 6.28, rand());
-      transform.scale.setScalar(Math.abs(x - track) < 0.65 ? 0.001 : 0.015 + rand() * 0.015);
+      transform.scale.setScalar(Math.abs(x - track) < 0.65 ? 0.001 : 0.023 + rand() * 0.031);
       transform.updateMatrix();
       wildflowers.setMatrixAt(i, transform.matrix);
+      transform.position.y = base + height / 2;
+      transform.rotation.set(0, 0, 0);
+      transform.scale.set(1, Math.abs(x - track) < 0.65 ? 0.001 : height, 1);
+      transform.updateMatrix();
+      stems.setMatrixAt(i, transform.matrix);
       const variant = i % 4;
       if (variant === 0) color.set('#9b8ecb');
       else if (variant === 1) color.set('#ffca48');
@@ -155,24 +193,24 @@ export const outdoorScene: SceneDefinition = {
       wildflowers.setColorAt(i, color);
     }
     wildflowers.receiveShadow = true;
-    scene.add(wildflowers);
+    scene.add(wildflowers, stems);
 
     // Narrow worn track follows the ground instead of floating above the hills.
     const path = new THREE.PlaneGeometry(1.15, 23, 4, 100).rotateX(-Math.PI / 2);
     const pp = path.attributes.position;
     for (let i = 0; i < pp.count; i++) {
       const z = pp.getZ(i) + 2;
-      const x = pp.getX(i) + pathCenter(z);
+      const x = pp.getX(i) * (0.86 + 0.10 * Math.sin(z * 3.1) + 0.045 * Math.cos(z * 8)) + pathCenter(z);
       pp.setXYZ(i, x, terrainHeight(x, z) + 0.018, z);
     }
     path.computeVertexNormals();
-    mesh(path, new THREE.MeshStandardMaterial({ color: '#b2a486', roughness: 1 }));
+    mesh(path, new THREE.MeshStandardMaterial({ ...rock, color: '#f4d5af', roughness: 1 }));
     // Small foreground stones soften transitions between meadow and trail.
     for (let i = 0; i < 16; i++) {
-      const x = -7 + rand() * 18, z = 6 + rand() * 9;
+      const x = -4 + rand() * 5.4, z = -5 + rand() * 14;
       stone.position.set(x, terrainHeight(x, z), z);
       stone.rotation.set(0, i * 2.4, 0);
-      stone.scale.set(1.3, 0.65, 1).multiplyScalar(0.18 + rand() * 0.3);
+      stone.scale.set(1.3, 0.65, 1).multiplyScalar(0.22 + rand() * 0.52);
       stone.updateMatrix();
       stones.setMatrixAt(75 + i, stone.matrix);
     }

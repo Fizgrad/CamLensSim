@@ -93,6 +93,7 @@ export function createPathTracingScene(world: SceneInstance) {
     }
     scene.add(light);
   };
+  if (world.studioFill) addLight(world.studioFill);
   // The same authoritative sun drives surface lighting and the volume pass.
   // Do not depend on a scene traversal to discover this source.
   // The authoritative sun is represented once by the finite disk above.
@@ -155,6 +156,7 @@ export function createPathTracingScene(world: SceneInstance) {
   // A stochastic fog volume here would add low-sample noise and double the medium.
   return { scene, solar, syncSun: solar.sync, dispose() {
     ownedGeometry.forEach(g => g.dispose()); ownedMaterials.forEach(m => m.dispose());
+    scene.children.forEach(child => { if (child instanceof THREE.RectAreaLight) child.dispose(); });
     ownedTextures.forEach(t => t.dispose()); environment.dispose(); scene.clear();
   } };
 }

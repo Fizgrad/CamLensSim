@@ -174,11 +174,11 @@ export function meadow(height: (x: number, z: number) => number, seed: number, b
     if (verge === 0) continue;
     transform.position.set(x, height(x, z), z);
     transform.rotation.set((rand() - 0.5) * 0.15, rand() * 6.28, (rand() - 0.5) * 0.3);
-    const length = (0.11 + rand() * 0.28) * (0.2 + 0.8 * verge);
-    transform.scale.set(0.012 + rand() * 0.025, length, length);
+    const length = (0.065 + rand() * 0.16) * (0.2 + 0.8 * verge);
+    transform.scale.set(0.007 + rand() * 0.014, length, length);
     transform.updateMatrix();
     blades.setMatrixAt(planted, transform.matrix);
-    color.setHSL(0.18 + rand() * 0.09, 0.27 + rand() * 0.25, 0.20 + rand() * 0.18);
+    color.setHSL(0.18 + rand() * 0.09, 0.27 + rand() * 0.25, 0.095 + rand() * 0.13);
     blades.setColorAt(planted++, color);
   }
   blades.count = planted;

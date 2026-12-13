@@ -13,12 +13,12 @@ function robinGeometry() {
   const profile: Array<[number, number, number, number]> = [
     [-0.150, 0.016, 0.022, -0.062], [-0.128, 0.040, 0.052, -0.055],
     [-0.100, 0.062, 0.078, -0.042], [-0.070, 0.078, 0.096, -0.028],
-    [-0.035, 0.089, 0.108, -0.012], [0.000, 0.094, 0.113, 0.000],
-    [0.035, 0.092, 0.110, 0.010], [0.070, 0.085, 0.100, 0.020],
-    [0.100, 0.073, 0.085, 0.030], [0.125, 0.060, 0.068, 0.040],
-    [0.145, 0.053, 0.058, 0.048], [0.163, 0.055, 0.060, 0.052],
-    [0.182, 0.058, 0.063, 0.054], [0.200, 0.049, 0.054, 0.052],
-    [0.214, 0.032, 0.036, 0.047], [0.222, 0.006, 0.008, 0.042],
+    [-0.035, 0.103, 0.121, -0.012], [0.000, 0.105, 0.124, 0.000],
+    [0.035, 0.098, 0.120, 0.010], [0.070, 0.090, 0.109, 0.020],
+    [0.100, 0.078, 0.094, 0.030], [0.125, 0.071, 0.081, 0.040],
+    [0.145, 0.062, 0.067, 0.048], [0.163, 0.058, 0.063, 0.052],
+    [0.182, 0.058, 0.063, 0.054], [0.200, 0.053, 0.057, 0.052],
+    [0.214, 0.037, 0.041, 0.047], [0.222, 0.006, 0.008, 0.042],
   ];
   const rx = new THREE.SplineCurve(profile.map(([y, x]) => new THREE.Vector2(y, x)));
   const rz = new THREE.SplineCurve(profile.map(([y, _x, z]) => new THREE.Vector2(y, z)));
@@ -26,8 +26,8 @@ function robinGeometry() {
   const positions: number[] = [], colors: number[] = [], uv: number[] = [], indices: number[] = [];
   const color = new THREE.Color();
   const brown = new THREE.Color('#6d684d'), buff = new THREE.Color('#d6cdb6');
-  const rust = new THREE.Color('#cd6a30'), gold = new THREE.Color('#c3a377');
-  const cream = new THREE.Color('#eae5d5'), gray = new THREE.Color('#8a8574');
+  const rust = new THREE.Color('#d97328'), gold = new THREE.Color('#c3a377');
+  const cream = new THREE.Color('#eae5d5'), gray = new THREE.Color('#74787a');
   const flank = new THREE.Color('#a08f74');
 
   for (let row = 0; row <= BODY_ROWS; row++) {
@@ -56,9 +56,9 @@ function robinGeometry() {
         .lerp(flank, (1 - Math.abs(front)) * 0.42)
         .lerp(buff, belly * 0.55)
         .lerp(gold, bib * 0.35)
-        .lerp(rust, bib * 0.9 * bibSoft)
+        .lerp(rust, bib * bibSoft)
         .lerp(cream, belly * (1 - bib) * 0.75);
-      color.multiplyScalar(0.97 + mottle * 0.08);
+      color.multiplyScalar(0.97 + mottle * 0.24);
       colors.push(color.r, color.g, color.b);
       uv.push(j / BODY_SIDES, t);
       if (row < BODY_ROWS && j < BODY_SIDES) {
@@ -133,26 +133,27 @@ function contourPlumage(body: THREE.BufferGeometry, random: () => number) {
     if (out instanceof THREE.Color) out.setRGB(...components as [number, number, number]);
     else out.set(...components as [number, number, number]);
   };
-  const rows = 3, cols = 3;
-  for (let r = 8; r < BODY_ROWS - 8; r += 3.4) for (let c = 0; c < BODY_SIDES; c += 2.6) {
+  const rows = 4, cols = 4;
+  for (let r = 8; r < BODY_ROWS - 8; r += 2.4) for (let c = 0; c < BODY_SIDES; c += 1.9) {
     const rootR = r + random() * 1.6, rootC = c + random() * 1.2;
     sample(source, rootR, rootC, point);
     // Keep the bill and the eyes clear.
     if (point.y > 0.15 && point.z > 0.085) continue;
     const length = point.y > 0.12 ? 1.8 : 3.4 + random() * 1.6;
     const width = 0.85 + random() * 0.35, base = positions.length / 3;
-    const tone = 0.94 + random() * 0.1;
+    const tone = 0.89 + random() * 0.20;
+    const sweep = -Math.cos(rootC / BODY_SIDES * 2 * Math.PI) * 1.4 + random() * 0.65 - 0.325;
     for (let i = 0; i <= rows; i++) for (let j = 0; j <= cols; j++) {
       const t = i / rows, x = j / cols * 2 - 1;
       const taper = Math.pow(Math.sin(Math.PI * (0.1 + t * 0.9)), 0.6);
-      const row = rootR - t * length, col = rootC + x * width * taper;
+      const row = rootR - t * length, col = rootC + sweep * t + x * width * taper;
       sample(source, row, col, point); sample(normals, row, col, normal); normal.normalize();
       sample(colors, row, col, color); color.multiplyScalar(tone);
-      const lift = 0.00045 + Math.sin(Math.PI * t) * 0.00035;
+      const lift = 0.0002 + t * 0.0011 + (1 - x * x) * Math.sin(Math.PI * t) * 0.00055;
       point.addScaledVector(normal, lift);
       positions.push(point.x, point.y, point.z); uv.push(j / cols, t);
       surfaceNormals.push(normal.x, normal.y, normal.z);
-      const edge = 0.93 + Math.abs(x) * 0.05 + 0.05 * t;
+      const edge = 0.88 + Math.abs(x) * 0.06 + 0.13 * t;
       tints.push(color.r * edge, color.g * edge, color.b * edge);
       if (i < rows && j < cols) {
         const a = base + i * (cols + 1) + j;
@@ -174,7 +175,7 @@ export function createRobin() {
   const bird = new THREE.Group();
   bird.name = 'life-size-robin';
   bird.position.set(0, 2.05, 0);
-  bird.rotation.y = Math.PI / 2;
+  bird.rotation.y = Math.PI / 2 - 0.38;
   bird.scale.setScalar(0.4);
   const model = createModeling(bird), rand = seededRandom(41629);
 
@@ -213,8 +214,9 @@ export function createRobin() {
     eyeModel.ellipsoid(rim, [0, 0, 0], [0.0122, 0.0128, 0.0075], 28);
     eyeModel.ellipsoid(eye, [0, 0, 0], [0.0094, 0.0098, 0.0092], 36);
     eyeModel.ellipsoid(iris, [0, 0, 0.0082], [0.0060, 0.0062, 0.0016], 24);
+    eyeModel.ellipsoid(eye, [0, 0, 0.0093], [0.0045, 0.0046, 0.0009], 24);
     const spark = new THREE.Mesh(new THREE.SphereGeometry(0.0013, 8, 6), eyeSpark);
-    spark.position.set(0.0018, 0.0030, 0.0092);
+    spark.position.set(0.0018, 0.0030, 0.0100);
     eyeGroup.add(spark);
     // A soft upper lid gives the eye a natural, slightly hooded look.
     const eyelid = eyeModel.ellipsoid(lid, [0, 0.0078, 0.0004], [0.0102, 0.0046, 0.0096], 20);
@@ -241,7 +243,7 @@ export function createRobin() {
       + Math.sin(u * Math.PI * 2 * 30) * 0.02,
     color: (u, _v, h) => {
       const edge = THREE.MathUtils.smoothstep(Math.abs(u - 0.5), 0.3, 0.49);
-      const tone = 0.82 + h * 0.1 + edge * 0.1;
+      const tone = 0.72 + h * 0.18 + edge * 0.18;
       return [tone, tone, tone];
     },
   });
@@ -279,7 +281,7 @@ export function createRobin() {
     // Ten long primaries fan back over the tail; roots sit along the wrist.
     for (let j = 0; j < 10; j++) {
       const t = j / 9;
-      const root = new THREE.Vector3(side * (0.090 - 0.004 * t), 0.040 - 0.070 * t, -0.010 - 0.052 * t);
+      const root = new THREE.Vector3(side * (0.104 - 0.006 * t), 0.040 - 0.070 * t, -0.010 - 0.052 * t);
       const direction = new THREE.Vector3(-side * (0.10 + 0.10 * t), -0.42 - 0.34 * t, -1);
       const length = 0.185 - 0.028 * t;
       put(root, direction, outward,
@@ -288,18 +290,18 @@ export function createRobin() {
     // Nine secondaries form the inner trailing edge.
     for (let j = 0; j < 9; j++) {
       const t = j / 8;
-      const root = new THREE.Vector3(side * (0.086 + 0.004 * t), 0.070 - 0.058 * t, 0.010 - 0.040 * t);
+      const root = new THREE.Vector3(side * (0.101 + 0.005 * t), 0.070 - 0.058 * t, 0.010 - 0.040 * t);
       put(root, new THREE.Vector3(-side * 0.06, -0.52 - 0.1 * t, -1), outward,
         new THREE.Vector3(0.022, 0.125 - 0.02 * t, 0.005), '#6a6049', 0.92 + rand() * 0.1);
     }
     // Three shingled rows of coverts across the folded wing.
     for (let row = 0; row < 3; row++) for (let j = 0; j < 10; j++) {
       const t = j / 9;
-      const root = new THREE.Vector3(side * (0.089 + row * 0.003), 0.078 - 0.070 * t - row * 0.016,
+      const root = new THREE.Vector3(side * (0.106 + row * 0.003 - 0.005 * (1 - t) ** 2), 0.078 - 0.070 * t - row * 0.016,
         0.020 - 0.055 * t + row * 0.010);
-      put(root, new THREE.Vector3(-side * (0.05 + row * 0.03), -0.72 + t * 0.22, -1), outward,
-        new THREE.Vector3(0.020, 0.052 + row * 0.012, 0.004),
-        row === 2 ? '#a08d68' : '#877a5e', 0.96 + rand() * 0.12);
+      put(root, new THREE.Vector3(-side * (0.035 + row * 0.016), -0.72 + t * 0.22, -1), outward,
+        new THREE.Vector3(0.026, 0.066 + row * 0.012, 0.004),
+        row === 2 ? '#907c59' : '#756749', 0.85 + rand() * 0.26);
     }
   }
   wings.castShadow = wings.receiveShadow = true;
@@ -311,8 +313,8 @@ export function createRobin() {
   for (let i = 0; i < tail.count; i++) {
     const spread = (i - 5.5) / 5.5;
     transform.position.set(spread * 0.034, -0.106 - Math.abs(spread) * 0.004, -0.098 + Math.abs(spread) * 0.006);
-    orient(new THREE.Vector3(spread * 0.26, 0.04, -1), new THREE.Vector3(0, 1, 0));
-    transform.scale.set(0.030, 0.225 - Math.abs(spread) * 0.012, 0.006);
+    orient(new THREE.Vector3(spread * 0.18, 0.065 - 0.14 * Math.abs(spread), -1), new THREE.Vector3(spread * 0.65, 1, 0));
+    transform.scale.set(0.036, 0.19 - Math.abs(spread) * 0.012, 0.006);
     transform.updateMatrix(); tail.setMatrixAt(i, transform.matrix);
     color.set(i % 2 ? '#3f3526' : '#332b1f').multiplyScalar(0.92 + rand() * 0.1);
     tail.setColorAt(i, color);

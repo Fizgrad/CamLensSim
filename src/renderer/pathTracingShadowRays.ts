@@ -8,7 +8,11 @@ const shadowRayFlag = /bool isShadowRay = state\.isShadowRay;/;
  * library's normal and transmission conventions intact, including backfaces. */
 export function shadowRayCorrectionShader(source: string) {
   if (!shadowRayFlag.test(source)) throw new Error('光追库不兼容直接光阴影射线适配');
-  return source.replace(shadowRayFlag, 'bool isShadowRay = true;');
+  // Clearcoat uses eta = 1.5. GLSL pow is undefined for negative bases
+  // even with exponent 2, which can poison the entire reflected radiance.
+  return source.replace(shadowRayFlag, 'bool isShadowRay = true;')
+    .replace('return pow( ( 1.0 - eta ) / ( 1.0 + eta ), 2.0 );',
+      'float r = ( 1.0 - eta ) / ( 1.0 + eta ); return r * r;');
 }
 
 function installShadowRayCorrection(material: THREE.ShaderMaterial) {
@@ -18,7 +22,7 @@ function installShadowRayCorrection(material: THREE.ShaderMaterial) {
     previousCompile.call(material, shader, renderer);
     shader.fragmentShader = shadowRayCorrectionShader(shader.fragmentShader);
   };
-  material.customProgramCacheKey = () => `${previousKey}:direct-shadow-rays-v2`;
+  material.customProgramCacheKey = () => `${previousKey}:direct-shadow-rays-fresnel-v3`;
   material.needsUpdate = true;
 }
 

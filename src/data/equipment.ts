@@ -160,9 +160,9 @@ export const LENSES: readonly LensPreset[] = [
 export const DEFAULT_POSE: CameraPose = {
   x: 0,
   y: 1.20,
-  z: 4.6,
+  z: 5,
   yawDeg: 0,
-  pitchDeg: -2.0,
+  pitchDeg: -2.6,
 };
 
 /** World-space point the default focus sits on: the tall stoneware vase. */

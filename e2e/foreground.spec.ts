@@ -108,3 +108,59 @@ test('near bokeh spreads over sharp background, reconstructs the inside edge and
   expect(result.sharp[2]).toBeCloseTo(0, 5);
   expect(errors).toEqual([]);
 });
+
+test('refocusing preserves lit foreground radiance and opaque coverage with wide blur', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByTestId('canvas-host')).toHaveAttribute('data-status', 'ready');
+  const frames = await page.evaluate(async () => {
+    const three = '/node_modules/.vite/deps/three.js';
+    const module = '/src/renderer/SimulatorRenderer.ts';
+    const equipment = '/src/data/equipment.ts';
+    const THREE = await import(three);
+    const { SimulatorRenderer } = await import(module);
+    const { DEFAULT_PARAMETERS, SENSORS, getLens } = await import(equipment);
+    const host = document.createElement('div');
+    Object.assign(host.style, { width: '720px', height: '480px', position: 'fixed' });
+    document.body.append(host);
+    const scene = new THREE.Scene();
+    const sun = new THREE.DirectionalLight(0xffffff, 2);
+    sun.position.set(0, 0, 1);
+    scene.add(sun);
+    const geometry = new THREE.PlaneGeometry(1, 1);
+    const red = new THREE.MeshStandardMaterial({ color: 0xe33520, roughness: 0.8 });
+    const blue = new THREE.MeshStandardMaterial({ color: 0x2244dd, roughness: 0.8 });
+    const front = new THREE.Mesh(geometry, red), back = new THREE.Mesh(geometry, blue);
+    front.scale.setScalar(0.14); front.position.z = -1;
+    back.scale.setScalar(6); back.position.z = -8;
+    scene.add(front, back);
+    const sim = new SimulatorRenderer(host, { cameraNear: 0.05, cameraFar: 40,
+      create: () => ({ scene, sunlight: { sun, density: 0, distance: 10, groundHeight: 0, heightFalloff: 0 },
+        dispose: () => { geometry.dispose(); red.dispose(); blue.dispose(); } }),
+    }, () => {});
+    const read = (target: import('three').WebGLRenderTarget) => {
+      const pixel = new Uint16Array(4);
+      sim.renderer.readRenderTargetPixels(target, Math.floor(target.width / 2), Math.floor(target.height / 2), 1, 1, pixel);
+      return Array.from(pixel, v => THREE.DataUtils.fromHalfFloat(v));
+    };
+    try {
+      return [1, 4, 8, 1].map(focusDistanceM => {
+        sim.update({ ...DEFAULT_PARAMETERS, focalLengthMm: 135, aperture: 1.8, focusDistanceM,
+          pose: { x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0 },
+        }, SENSORS[0], getLens('prime-135'), { quality: 'fine', depthOfField: true, renderMode: 'realtime' });
+        sim.renderFrame();
+        return { lit: read(sim.sceneTarget), layer: read(sim.foregroundTarget),
+          wide: read(sim.nearRadiusWideTarget)[0], error: sim.renderer.getContext().getError() };
+      });
+    } finally { sim.dispose(); host.remove(); }
+  });
+  for (const frame of frames) {
+    expect(frame.error).toBe(0);
+    expect(frame.lit[0]).toBeCloseTo(frames[0].lit[0], 3);
+  }
+  for (const frame of frames.slice(1, 3)) {
+    expect(frame.wide).toBeGreaterThan(28);
+    expect(frame.layer[3], JSON.stringify(frame)).toBeGreaterThan(0.9);
+    expect(frame.layer[0] / frame.layer[3]).toBeCloseTo(frame.lit[0], 2);
+  }
+  expect(frames[3].layer[3]).toBe(0);
+});

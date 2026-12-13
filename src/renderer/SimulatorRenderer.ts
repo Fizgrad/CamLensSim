@@ -38,10 +38,12 @@ export interface FocusHit {
 
 const DEG = Math.PI / 180;
 const BASE_EXPOSURE = 0.85;
-const PREFILTER_UNIFORMS = {
+// Each gather owns its sampler wrappers. Sharing them makes the last bind
+// replace the opposite depth class, even across renderer instances.
+const createPrefilterUniforms = () => ({
   ...Object.fromEntries([1, 2, 3, 4].map(level => [`tPrefilter${level}`, { value: null }])),
-  prefilterSizes: { value: [1, 2, 3, 4].map(() => new THREE.Vector2(1, 1)) },
-};
+  prefilterTexels: { value: [1, 2, 3, 4].map(() => new THREE.Vector2(1, 1)) },
+});
 const DOF_DISK_SAMPLES = Object.fromEntries(RENDER_QUALITY_ORDER.map(quality => [quality,
   createDofDiskSamples(RENDER_QUALITY[quality].dofSamples).map(p => new THREE.Vector2(p.x, p.y)),
 ])) as Record<RenderQuality, THREE.Vector2[]>;
@@ -236,7 +238,7 @@ export class SimulatorRenderer {
     });
     this.bokehMaterial = postMaterial(bokehShader, {
       tHalfColor: { value: null },
-      ...PREFILTER_UNIFORMS,
+      ...createPrefilterUniforms(),
       tCoc: { value: null },
       halfTexel: { value: new THREE.Vector2() },
       maxRadius: { value: 40 },
@@ -255,7 +257,7 @@ export class SimulatorRenderer {
     });
     this.foregroundMaterial = postMaterial(foregroundShader, {
       tHalfColor: { value: null }, tCoc: { value: null }, tNearRadius: { value: null },
-      tNearRadiusWide: { value: null }, ...PREFILTER_UNIFORMS,
+      tNearRadiusWide: { value: null }, ...createPrefilterUniforms(),
       halfTexel: { value: new THREE.Vector2() }, maxRadius: { value: 40 },
       sampleCount: { value: 44 },
       diskSamples: { value: DOF_DISK_SAMPLES.balanced }, blades: { value: 9 }, annular: { value: 0 },
@@ -667,12 +669,20 @@ export class SimulatorRenderer {
     this.blurTarget = null;
   }
 
+  private frameObserver: ((canvas: HTMLCanvasElement) => void) | null = null;
+
+  setFrameObserver(observer: typeof this.frameObserver) {
+    this.frameObserver = observer;
+    if (observer) this.invalidate();
+  }
+
   private invalidate() {
     if (this.frame || this.disposed || this.lost) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       if (this.disposed || this.lost || !this.sceneTarget) return;
       this.renderFrame();
+      this.frameObserver?.(this.renderer.domElement);
     });
   }
 
@@ -701,9 +711,10 @@ export class SimulatorRenderer {
         this.host.dataset.renderMode = 'pathtraced';
         this.host.dataset.pathSamples = String(samples);
         this.host.dataset.pathDenoised = String(!!texture);
-        this.reportTrace(samples === 0 ? '光追准备中…' : `光追 · ${samples} / 128 次采样 · 已降噪${samples < 128 ? ' · 静止后逐步清晰' : ''}`);
+        const limit = this.quality === 'fine' ? 512 : this.quality === 'balanced' ? 256 : 128;
+        this.reportTrace(samples === 0 ? '光追准备中…' : `光追 · ${samples} / ${limit} 次采样 · 已降噪${samples < limit ? ' · 静止后逐步清晰' : ''}`);
         this.onStatus('ready');
-        if (samples < 128) this.invalidate();
+        if (samples < limit) this.invalidate();
         return;
       } catch (error) {
         this.pathPreview.dispose(); this.pathPreview = null;
@@ -743,9 +754,12 @@ export class SimulatorRenderer {
       const wide = this.nearRadiusWideTarget!;
       radiusUniforms.tInput.value = this.nearRadiusTarget!.texture;
       radiusUniforms.direction.value.set(6 / this.halfWidth, 0);
-      this.renderer.setRenderTarget(wide);
+      // The first horizontal pass is consumed. Reuse its scratch target so
+      // the vertical pass never samples its own framebuffer attachment.
+      this.renderer.setRenderTarget(this.nearRadiusXTarget);
       this.renderer.render(this.quadScene, this.quadCamera);
-      radiusUniforms.tInput.value = wide.texture;
+      radiusUniforms.tInput.value = this.nearRadiusXTarget!.texture;
+      this.renderer.setRenderTarget(wide);
       radiusUniforms.direction.value.set(0, 6 / this.halfHeight);
       this.renderer.render(this.quadScene, this.quadCamera);
 
@@ -791,7 +805,7 @@ export class SimulatorRenderer {
     for (let level = 0; level < PREFILTER_LEVELS; level++) {
       const target = this.prefilterTargets[offset + level];
       uniforms[`tPrefilter${level + 1}`].value = target?.texture ?? null;
-      (uniforms.prefilterSizes.value as THREE.Vector2[])[level].set(target?.width ?? 1, target?.height ?? 1);
+      (uniforms.prefilterTexels.value as THREE.Vector2[])[level].set(1 / (target?.width ?? 1), 1 / (target?.height ?? 1));
     }
   }
 

@@ -48,8 +48,16 @@ export function App() {
           </div>
           <span className="version-tag">LAB 0.3</span>
         </a>
+        <nav className="scene-strip" aria-label="场景快选">
+          {SCENES.map(item => (
+            <button key={item.id} aria-pressed={item.id === scene.id} aria-label={`切换到${item.name}`}
+              onClick={() => dispatch({ type: 'scene', id: item.id })}>
+              <img alt="" src={`${import.meta.env.BASE_URL}scenes/${item.id}.jpg`} />
+              <span>{item.name}</span>
+            </button>
+          ))}
+        </nav>
         <div className="header-right">
-          <span className="header-note">看见参数背后的光学。</span>
           <button
             className="header-button"
             aria-label="重置参数"
@@ -64,36 +72,27 @@ export function App() {
         </div>
       </header>
       <main id="main" className="app-main">
-        <div className="workspace-heading">
-          <div>
-            <span className="eyebrow">YOUR VIRTUAL PHOTOGRAPHY LAB</span>
-            <h1>让每一个参数，都看得见。</h1>
-          </div>
-          <div className="scene-picker">
-            <span className="field-label">实验场景</span>
-            <label className="select-wrap">
-              <span className="scene-index">{String(sceneIndex + 1).padStart(2, '0')}</span>
-              <span className="sr-only">选择场景</span>
-              <select
-                value={state.sceneId}
-                onChange={(event) => dispatch({ type: 'scene', id: event.target.value })}
-              >
-                {SCENES.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-              <Icon name="chevron" size={15} />
-            </label>
-          </div>
-        </div>
+        <h1 className="sr-only">摄影光学实验室</h1>
         <div className="workspace">
           <div className="workspace-center">
             <div className="scene-heading">
               <div>
                 <span className="scene-number">{String(sceneIndex + 1).padStart(2, '0')} /</span>
-                <h2>{scene.name}</h2>
+                <h2 className="sr-only">{scene.name}</h2>
+                <label className="current-scene">
+                  <span className="sr-only">选择场景</span>
+                  <select
+                    value={state.sceneId}
+                    onChange={(event) => dispatch({ type: 'scene', id: event.target.value })}
+                  >
+                    {SCENES.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                  <Icon name="chevron" size={15} />
+                </label>
                 <span className="scene-subtitle">{scene.subtitle}</span>
               </div>
               <div className="scene-actions">
@@ -101,7 +100,7 @@ export function App() {
                   <Icon name="camera" size={15} /><span>参考图</span>
                 </button>
                 <label className="quality-control">
-                  模式
+                  <span>模式</span>
                   <select aria-label="渲染模式" value={state.view.renderMode}
                     onChange={event => dispatch({ type: 'view', patch: { renderMode: event.target.value as 'realtime' | 'pathtraced' } })}>
                     <option value="realtime">实时</option>
@@ -109,7 +108,7 @@ export function App() {
                   </select>
                 </label>
                 <label className="quality-control">
-                  渲染
+                  <span>画质</span>
                   <select
                     aria-label="渲染质量"
                     value={state.view.quality}

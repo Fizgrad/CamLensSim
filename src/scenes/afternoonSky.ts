@@ -36,12 +36,12 @@ export const SKY_PROFILES: Record<AfternoonScene, SkyProfile> = {
     cloudDensity: 0.20,
     cloudScale: 1.0,
   },
-  // 室外人像：人像摄影绝美黄金时刻（Golden Hour），暮色沉静靛蓝、浪漫玫瑰紫霞与灿烂琥珀金橙地平线
+  // 室外人像：春日淡蓝天空与花枝间的暖白天光
   portrait: {
-    top: '#1d3968',
-    mid: '#a35d7f',
-    horizon: '#ffad66',
-    ground: '#57483a',
+    top: '#557da1',
+    mid: '#bcd4e1',
+    horizon: '#ffebd5',
+    ground: '#576345',
     sunGlow: [1.45, 0.95, 0.45],
     cloudColor: '#ffd8be',
     cloudAlt: 0.28,

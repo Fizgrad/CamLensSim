@@ -75,7 +75,7 @@ test('moves and turns the free camera with the keyboard while focus tracks the s
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
   await page.goto('/');
   await expect(page.getByTestId('canvas-host')).toHaveAttribute('data-status', 'ready');
-  await page.locator('h1').click();
+  await page.locator('.live-label').click();
   await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
   const holdKey = async (key: string, milliseconds: number) => {
     await page.keyboard.down(key);

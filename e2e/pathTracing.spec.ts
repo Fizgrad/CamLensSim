@@ -46,11 +46,15 @@ test('path tracing accumulates 28 real samples and returns to interactive render
     ctx.drawImage(image, image.width * 0.42, image.height * 0.44,
       image.width * 0.05, image.height * 0.08, 0, 0, 16, 16);
     const pixels = ctx.getImageData(0, 0, 16, 16).data;
-    let warmth = 0;
-    for (let i = 0; i < pixels.length; i += 4) warmth += pixels[i] - pixels[i + 2];
-    return warmth / 256;
+    let terracottaPixels = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] - pixels[i + 2] >= 12) terracottaPixels++;
+    }
+    return terracottaPixels / (pixels.length / 4);
   }, frame.toString('base64'));
-  expect(vase).toBeGreaterThan(20);
+  // Require warm colour over most of the vase crop, with room for variation
+  // in shadow brightness between hardware and software rendering.
+  expect(vase).toBeGreaterThan(0.6);
   await expect(page.getByLabel('渲染质量').locator('option')).toHaveText(['精细（100%）', '均衡（85%）', '性能（70%）', '流畅（50%）']);
   await page.getByLabel('渲染模式').selectOption('realtime');
   await expect(host).toHaveAttribute('data-render-mode', 'realtime');

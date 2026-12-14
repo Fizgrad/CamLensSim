@@ -35,7 +35,9 @@ test('switches portrait subjects and poses without resetting the lens or camera'
   const framing = page.getByRole('group', { name: '人像构图' });
   const positions: number[] = [];
   for (const label of ['全身', '半身', '特写']) {
+    const previousZ = await camera.getAttribute('data-z');
     await framing.getByRole('button', { name: label, exact: true }).click();
+    await expect(camera).not.toHaveAttribute('data-z', previousZ!);
     const cameraZ = Number(await camera.getAttribute('data-z'));
     positions.push(cameraZ);
     await page.getByRole('button', { name: '眼部对焦', exact: true }).click();

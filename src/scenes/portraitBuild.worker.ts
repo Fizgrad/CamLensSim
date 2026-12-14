@@ -5,6 +5,8 @@ import { createPortraitModel } from './human';
 // ObjectLoader accepts typed arrays. Send final vertex buffers, not constructor
 // parameters (the sleeve, lashes and scalp are sculpted after construction).
 function send(root: T.Object3D) {
+  // Object3D.toJSON reads local matrices, so bake the authored transforms first.
+  root.updateMatrixWorld(true);
   const meta: T.JSONMeta = { geometries: {}, materials: {}, textures: {}, images: {},
     shapes: {}, skeletons: {}, animations: {}, nodes: {} };
   const buffers = new Set<ArrayBuffer>();

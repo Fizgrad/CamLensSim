@@ -61,7 +61,7 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 const channel = (value: number) => Math.round(clamp01(value) * 255);
 
-function makeTexture(canvas: HTMLCanvasElement, repeat: [number, number], srgb: boolean) {
+function makeTexture(canvas: HTMLCanvasElement | OffscreenCanvas, repeat: [number, number], srgb: boolean) {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
@@ -138,10 +138,10 @@ interface SurfaceSpec {
 
 export function createSurface(spec: SurfaceSpec): SurfaceTextures {
   const size = spec.size ?? 256;
-  const canvas = document.createElement('canvas');
+  const canvas = typeof document === 'undefined' ? new OffscreenCanvas(size, size) : document.createElement('canvas');
   canvas.width = canvas.height = size;
   const context = canvas.getContext('2d', { willReadFrequently: false });
-  if (!context) throw new Error('Unable to create a 2D texture context');
+  if (!context || !('createImageData' in context)) throw new Error('Unable to create a 2D texture context');
   const image = context.createImageData(size, size);
   const heights = new Float32Array(size * size);
   const roughness = spec.roughness ? new Float32Array(size * size) : undefined;

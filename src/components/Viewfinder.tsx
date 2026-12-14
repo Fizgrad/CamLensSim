@@ -1,11 +1,15 @@
+import type { PortraitFrame } from '../domain/portraitFraming';
+import type { Vec3 } from '../domain/types';
+import { disposeScene } from '../scenes/modeling';
+import type { Character, Stance } from '../scenes/portraitOptions';
 import { ViewfinderMeters } from './ViewfinderMeters';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { useCameraControls } from '../controls/useCameraControls';
 import { formatAperture } from '../optics/calculate';
-import { getLens, getSensor } from '../data/equipment';
+import { getLens, getSensor, minFocusMeters } from '../data/equipment';
 import type { RendererStatus, SimulatorRenderer } from '../renderer/SimulatorRenderer';
 import { getScene } from '../scenes/registry';
-import { useSimulator } from '../state/simulator';
+import { requestedFocusForPoint, useSimulator } from '../state/simulator';
 import { Icon } from './Icon';
 import { Joysticks } from './Joysticks';
 
@@ -18,7 +22,17 @@ interface DragState {
   moved: boolean;
 }
 
-export function Viewfinder({ sceneId }: { sceneId: string }) {
+export interface PortraitControls {
+  focusEyes: () => void;
+  frame: (mode: PortraitFrame) => void;
+}
+
+export function Viewfinder({ sceneId, character, stance, onShoulder, portraitControls }: {
+  portraitControls: Ref<PortraitControls>;
+  sceneId: string; character: Character | undefined; stance: Stance; onShoulder: (point?: Vec3) => void;
+}) {
+  const [subjectStatus, setSubjectStatus] = useState('');
+  const [portraitNotice, setPortraitNotice] = useState('');
   const {
     state: { parameters, view },
     dispatch,
@@ -26,6 +40,7 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
   const sensor = getSensor(parameters.sensorId);
   const lens = getLens(parameters.lensId);
   const host = useRef<HTMLDivElement>(null);
+  const subject = useRef<import('three').Group | null>(null);
   const engine = useRef<SimulatorRenderer | null>(null);
   const latest = useRef({ parameters, sensor, lens, view });
   latest.current = { parameters, sensor, lens, view };
@@ -60,15 +75,57 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
   const controls = useCameraControls(parameters.pose, dispatch, getScene(sceneId).poseLimits);
 
   useEffect(() => {
+    return () => {
+      engine.current?.dispose();
+      engine.current = null;
+      subject.current = null;
+    };
+  }, [sceneId]);
+
+  useEffect(() => {
     let cancelled = false;
-    setStatus('loading');
+    if (!engine.current) setStatus('loading');
     setTraceStatus('');
+    setFocusPoint(null);
+    setSubjectStatus('');
+    setPortraitNotice('');
     import('../renderer/SimulatorRenderer')
-      .then(({ SimulatorRenderer: Renderer }) => {
+      .then(async ({ SimulatorRenderer: Renderer }) => {
         if (cancelled || !host.current) return;
+        let actor;
+        if (sceneId === 'portrait' && !character) {
+          setSubjectStatus('未找到人物模型，请检查 models 目录并重新启动项目');
+        }
+        if (sceneId === 'portrait' && character) {
+          setSubjectStatus('正在加载人物…');
+          try {
+            const { makeActor, setActorPose } = await import('../scenes/portraitActors');
+            if (cancelled) return;
+            const active = subject.current;
+            actor = active && active.userData.character === character.id
+              ? setActorPose(active, stance)
+              : await makeActor(character, stance);
+            if (!cancelled && actor !== active && engine.current) {
+              await engine.current.preparePortrait(actor, () => cancelled);
+            }
+          } catch (error) {
+            if (cancelled) return;
+            console.warn('Portrait load failed', error);
+            setSubjectStatus('人物加载失败，请切换人物或检查模型文件');
+            if (engine.current) return;
+          }
+          if (cancelled || !host.current) {
+            if (actor) disposeScene(actor);
+            return;
+          }
+          if (actor) setSubjectStatus('');
+        }
         try {
-          const instance = new Renderer(host.current, getScene(sceneId), setStatus, setTraceStatus);
+          const instance = engine.current ?? new Renderer(host.current, getScene(sceneId), setStatus, setTraceStatus, actor);
+          if (engine.current && actor) instance.replacePortrait(actor);
           engine.current = instance;
+          subject.current = actor ?? null;
+          onShoulder(actor?.userData.shoulder);
           (window as unknown as { __engine?: InstanceType<typeof Renderer> }).__engine = instance;
           const current = latest.current;
           instance.update(
@@ -90,10 +147,8 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
       });
     return () => {
       cancelled = true;
-      engine.current?.dispose();
-      engine.current = null;
     };
-  }, [sceneId]);
+  }, [sceneId, character, stance, onShoulder]);
 
   useEffect(() => {
     engine.current?.update(parameters, sensor, lens, view);
@@ -116,6 +171,53 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
     element.addEventListener('wheel', onWheel, { passive: false });
     return () => element.removeEventListener('wheel', onWheel);
   }, [controls]);
+
+  useEffect(() => {
+    if (!portraitNotice) return;
+    const timer = setTimeout(() => setPortraitNotice(''), 3000);
+    return () => clearTimeout(timer);
+  }, [portraitNotice]);
+
+  useImperativeHandle(portraitControls, () => {
+    function loadedPortrait() {
+      const actor = subject.current;
+      return status === 'ready' && actor?.userData.character === character?.id &&
+        actor?.userData.stance === stance.id ? actor : null;
+    }
+    return {
+      focusEyes() {
+        const actor = loadedPortrait();
+        if (!actor || !engine.current) return;
+        const hit = engine.current.focusPortraitEyes(actor);
+        if (!hit) {
+          setPortraitNotice('当前画面看不到虹膜');
+          return;
+        }
+        const distance = requestedFocusForPoint(parameters, hit.point);
+        if (distance === null || distance < minFocusMeters(lens, parameters.focalLengthMm)) {
+          setPortraitNotice('当前镜头无法在这个位置对焦');
+          return;
+        }
+        setPortraitNotice('');
+        dispatch({ type: 'focusAtPoint', point: hit.point });
+        setFocusPoint(hit.marker);
+      },
+      frame(mode) {
+        const actor = loadedPortrait();
+        if (!actor || !engine.current) return;
+        const result = engine.current.framePortrait(actor, mode, parameters, sensor, lens, getScene(sceneId).poseLimits);
+        if (!result) {
+          setPortraitNotice(lens.kind === 'fisheye' || parameters.tiltDeg !== 0
+            ? '构图预设需要普通透视或平移镜头'
+            : '当前焦段在场景内无法完成这个构图');
+          return;
+        }
+        setPortraitNotice('');
+        setFocusPoint(null);
+        dispatch({ type: 'pose', ...result });
+      },
+    };
+  }, [character, dispatch, lens, parameters, portraitControls, sceneId, sensor, stance, status]);
 
   const pose = parameters.pose;
   const poseLabel = `x ${pose.x.toFixed(2)} · y ${pose.y.toFixed(2)} · z ${pose.z.toFixed(2)} · ${Math.round(pose.yawDeg)}°`;
@@ -261,6 +363,9 @@ export function Viewfinder({ sceneId }: { sceneId: string }) {
                     : '请使用支持 WebGL 2 的浏览器。下方光学计算与参数调整仍然可用。'}
               </p>
             </div>
+          )}
+          {(subjectStatus || portraitNotice) && status === 'ready' && (
+            <div className="subject-status" role="status">{subjectStatus || portraitNotice}</div>
           )}
           {view.grid && (
             <div className="composition-grid" aria-hidden="true">

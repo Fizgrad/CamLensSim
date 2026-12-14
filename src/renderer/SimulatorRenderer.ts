@@ -1,3 +1,5 @@
+import { portraitFraming, type PortraitFrame } from '../domain/portraitFraming';
+import { disposeScene } from '../scenes/modeling';
 import { patchSolarShadow } from './solarShadow';
 import { sensorNoiseCoefficients } from '../optics/sensorNoise';
 import { sensorNoiseShader } from './sensorNoiseShader';
@@ -172,6 +174,7 @@ export class SimulatorRenderer {
     definition: SceneDefinition,
     private readonly onStatus: (status: RendererStatus) => void,
     private readonly onTraceStatus: (message: string) => void = () => {},
+    portraitActor?: THREE.Group,
   ) {
     this.camera.near = definition.cameraNear;
     this.camera.far = definition.cameraFar;
@@ -195,7 +198,8 @@ export class SimulatorRenderer {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.contextRestored);
     host.appendChild(this.renderer.domElement);
 
-    this.world = definition.create({ renderer: this.renderer });
+    this.world = definition.create({ renderer: this.renderer, portraitActor });
+    if (portraitActor) this.describePortrait(portraitActor);
     this.world.setQuality?.(this.quality);
     this.attachFisheyeProjection();
     this.sunlightMaterial = this.world.sunlight ? createSunlightMaterial(this.world.sunlight) : null;
@@ -441,6 +445,85 @@ export class SimulatorRenderer {
     else if (!this.traceSupported) this.reportTrace('当前镜头使用实时预览，光追支持普通透视与平移镜头');
     else if (!this.traceFailed) void this.preparePathTracing();
     this.invalidate();
+  }
+
+  private portraitEyes(actor: THREE.Object3D): THREE.Vector3[] {
+    return (actor.userData.eyes as THREE.Vector3[] | undefined) ?? [];
+  }
+
+  private portraitBounds(actor: THREE.Group) {
+    // Limit the bounds to rendered triangles. Some imported meshes keep
+    // vertices for disabled expressions or effects in the position buffer.
+    const bounds = new THREE.Box3();
+    const point = new THREE.Vector3();
+    actor.traverseVisible(object => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const { index, groups, attributes } = object.geometry;
+      const count = index?.count ?? attributes.position.count;
+      const ranges = Array.isArray(object.material) ? groups : [{ start: 0, count }];
+      const visited = new Uint8Array(attributes.position.count);
+      for (const range of ranges) {
+        for (let i = range.start; i < range.start + range.count; i++) {
+          const vertex = index?.getX(i) ?? i;
+          if (visited[vertex]) continue;
+          visited[vertex] = 1;
+          object.getVertexPosition(vertex, point).applyMatrix4(object.matrixWorld);
+          bounds.expandByPoint(point);
+        }
+      }
+    });
+    return bounds;
+  }
+
+  framePortrait(actor: THREE.Group, frame: PortraitFrame, parameters: CameraParameters,
+    sensor: SensorPreset, lens: LensPreset, limits: SceneDefinition['poseLimits']) {
+    const eyes = this.portraitEyes(actor);
+    const bounds = this.portraitBounds(actor);
+    if (bounds.isEmpty()) return null;
+    const pose = portraitFraming(frame, bounds, eyes, parameters, lens, sensor, limits);
+    if (!pose) return null;
+    const origin = new THREE.Vector3(pose.x, pose.y, pose.z);
+    const eye = this.visiblePortraitEyes(actor, origin)[0]?.point ?? eyes[0];
+    return { patch: pose, focusPoint: { x: eye.x, y: eye.y, z: eye.z } };
+  }
+
+  private visiblePortraitEyes(actor: THREE.Object3D, origin: THREE.Vector3) {
+    const ray = new THREE.Raycaster();
+    return this.portraitEyes(actor).flatMap(eye => {
+      const direction = eye.clone().sub(origin);
+      const distance = direction.length();
+      ray.set(origin, direction.normalize());
+      ray.far = distance + 0.012;
+      const hit = ray.intersectObjects(this.world.scene.children)[0];
+      if (!hit || !(hit.object instanceof THREE.Mesh)) return [];
+      const material = Array.isArray(hit.object.material)
+        ? hit.object.material[hit.face?.materialIndex ?? 0] : hit.object.material;
+      return material.userData.surface === 'eye' ? [hit] : [];
+    }).sort((a, b) => a.distance - b.distance);
+  }
+
+  focusPortraitEyes(actor: THREE.Group) {
+    const sensor = this.sensor;
+    if (!sensor) return null;
+    for (const hit of this.visiblePortraitEyes(actor, this.camera.position)) {
+      const view = hit.point.clone().applyMatrix4(this.camera.matrixWorldInverse);
+      let ndc: THREE.Vector2;
+      if (this.lens.fisheye) {
+        if (hit.distance < this.camera.near || hit.distance > this.camera.far) continue;
+        const theta = Math.acos(clamp(-view.z / hit.distance, -1, 1));
+        const radius = 2 * this.lens.focalMm * Math.sin(theta / 2);
+        ndc = new THREE.Vector2(view.x, view.y).normalize();
+        ndc.multiply(new THREE.Vector2(2 * radius / sensor.widthMm, 2 * radius / sensor.heightMm));
+      } else {
+        if (-view.z < this.camera.near || -view.z > this.camera.far) continue;
+        view.applyMatrix4(this.camera.projectionMatrix);
+        ndc = new THREE.Vector2(view.x, view.y);
+      }
+      if (Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1) continue;
+      const { x, y, z } = hit.point;
+      return { point: { x, y, z }, marker: { x: (ndc.x + 1) * 50, y: (1 - ndc.y) * 50 } };
+    }
+    return null;
   }
 
   focusAt(clientX: number, clientY: number): FocusHit | null {
@@ -883,14 +966,83 @@ export class SimulatorRenderer {
     }
   }
 
-  private attachFisheyeProjection() {
-    this.world.scene.traverse((object) => {
+  private describePortrait(actor: THREE.Group) {
+    actor.userData.onShaded = () => this.invalidate();
+    this.host.dataset.character = actor.userData.character;
+    this.host.dataset.stance = actor.userData.stance;
+  }
+
+  // Upload large atlases over several frames while the previous subject stays visible.
+  async preparePortrait(actor: THREE.Group, cancelled: () => boolean) {
+    const maps = new Set<THREE.Texture>();
+    actor.traverse(o => {
+      if (!(o instanceof THREE.Mesh)) return;
+      for (const material of [o.material].flat()) {
+        for (const value of Object.values(material)) {
+          if (value instanceof THREE.Texture) maps.add(value);
+        }
+      }
+    });
+    const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    await nextFrame();
+    let start = performance.now();
+    for (const map of maps) {
+      if (this.disposed || cancelled()) return;
+      this.renderer.initTexture(map);
+      if (performance.now() - start > 10 || map.image.width >= 1024) {
+        await nextFrame();
+        start = performance.now();
+      }
+    }
+    if (this.disposed || cancelled()) return;
+    this.attachFisheyeProjection(actor);
+    const previous = this.renderer.getRenderTarget();
+    let compiled;
+    try {
+      this.renderer.setRenderTarget(this.sceneTarget);
+      compiled = this.renderer.compileAsync(actor, this.camera, this.world.scene);
+    } finally {
+      this.renderer.setRenderTarget(previous);
+    }
+    await compiled;
+  }
+
+  replacePortrait(actor: THREE.Group) {
+    const previous = this.world.scene.getObjectByName('outdoor-portrait-model');
+    this.pathPreview?.dispose();
+    this.pathPreview = null;
+    this.traceFailed = false;
+    this.traceDirty = true;
+    this.host.dataset.pathSamples = '0';
+    if (previous && previous !== actor) {
+      previous.removeFromParent();
+      disposeScene(previous);
+    }
+    if (previous !== actor) {
+      this.world.scene.add(actor);
+      this.attachFisheyeProjection();
+    }
+    this.describePortrait(actor);
+    this.invalidate();
+  }
+
+  private attachFisheyeProjection(root: THREE.Object3D = this.world.scene) {
+    root.traverse((object) => {
       const material = (object as THREE.Mesh).material;
       if (!material) return;
       const list = Array.isArray(material) ? material : [material];
       for (const item of list) {
         if (this.fisheyePatched.has(item)) continue;
         this.fisheyePatched.add(item);
+        const compiled = new Set<Record<string, THREE.IUniform>>();
+        item.addEventListener('dispose', () => {
+          this.fisheyePatched.delete(item);
+          for (const uniforms of compiled) {
+            const i = this.fisheyeUniforms.indexOf(uniforms);
+            if (i >= 0) this.fisheyeUniforms.splice(i, 1);
+          }
+          compiled.clear();
+        });
         const previousKey = item.customProgramCacheKey();
         item.customProgramCacheKey = () => `${previousKey}:equisolid-radial-depth-v2:${Number(this.lens.fisheye)}`;
         item.onBeforeCompile = (shader) => {
@@ -903,6 +1055,7 @@ export class SimulatorRenderer {
           ) };
           shader.uniforms.uNear = { value: this.camera.near };
           shader.uniforms.uFar = { value: this.camera.far };
+          compiled.add(shader.uniforms);
           this.fisheyeUniforms.push(shader.uniforms);
           shader.vertexShader =
             'uniform bool uFisheye;\n' +
@@ -972,6 +1125,8 @@ export class SimulatorRenderer {
 
   dispose() {
     this.disposed = true;
+    delete this.host.dataset.character;
+    delete this.host.dataset.stance;
     cancelAnimationFrame(this.frame);
     this.observer.disconnect();
     this.renderer.domElement.removeEventListener('webglcontextlost', this.contextLost);

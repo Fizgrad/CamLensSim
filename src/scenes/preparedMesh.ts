@@ -55,6 +55,7 @@ export async function preparedMesh(id: string, url: string) {
     const path = asset('/' + id + '/' + name);
     if (!path) throw new Error('缺少贴图 ' + id + '/' + name);
     const map = await new T.TextureLoader().loadAsync(path);
+    await map.image?.decode?.();
     map.colorSpace = T.SRGBColorSpace;
     map.wrapS = map.wrapT = T.RepeatWrapping;
     maps.set(name, map);

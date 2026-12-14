@@ -1,3 +1,4 @@
+import { originalColors, posedGeometry } from '../scenes/portraitOcclusion';
 import * as THREE from 'three';
 import { GradientEquirectTexture } from 'three-gpu-pathtracer';
 import { createPhysicalSun } from './physicalSun';
@@ -138,18 +139,47 @@ export function createPathTracingScene(world: SceneInstance) {
           transparent: basic.transparent, opacity: basic.opacity, roughness: 1 });
       }
       if (object.userData.pathTracingShadowTransparent) Object.assign(material, { castShadow: false });
+      // The path tracer computes indirect occlusion. Exclude raster-only AO.
+      if (object.userData.portraitAO) material.vertexColors = !!originalColors(object.geometry);
       material.vertexColors ||= object instanceof THREE.InstancedMesh;
       ownedMaterials.add(material); return material;
     });
-    const geometry = object instanceof THREE.InstancedMesh ? bakeInstances(object) : object.geometry.clone();
+    const geometry = object instanceof THREE.InstancedMesh ? bakeInstances(object)
+      : object instanceof THREE.SkinnedMesh ? posedGeometry(object) : object.geometry.clone();
+    const original = originalColors(object.geometry);
+    if (original) geometry.setAttribute('color', original);
+    else if (original === null) geometry.deleteAttribute('color');
     normalizeVertexColors(geometry);
     ownedGeometry.add(geometry);
-    const mesh = new THREE.Mesh(geometry, Array.isArray(object.material) ? materials : materials[0]);
-    mesh.name = object.name;
-    mesh.matrix.copy(object.matrixWorld);
-    mesh.matrixWorld.copy(object.matrixWorld);
-    mesh.matrixAutoUpdate = false;
-    scene.add(mesh);
+    function add(part: THREE.BufferGeometry, material: THREE.Material) {
+      const mesh = new THREE.Mesh(part, material);
+      mesh.name = object.name;
+      mesh.matrix.copy(object.matrixWorld);
+      mesh.matrixWorld.copy(object.matrixWorld);
+      mesh.matrixAutoUpdate = false;
+      scene.add(mesh);
+    }
+    // The pinned tracer emits one group per mesh but flattens material arrays.
+    // Split at each material boundary so a skin map cannot spill onto hair or
+    // shift the material indices of every subsequent object in the scene.
+    if (materials.length === 1) {
+      add(geometry, materials[0]);
+    } else {
+      const flat = geometry.index ? geometry.toNonIndexed() : geometry;
+      for (const { start, count, materialIndex = 0 } of geometry.groups) {
+        const part = new THREE.BufferGeometry();
+        for (const key of ['position', 'normal', 'uv', 'color', 'tangent']) {
+          const attr = flat.getAttribute(key);
+          if (!attr) continue;
+          const size = attr.itemSize;
+          part.setAttribute(key, new THREE.BufferAttribute(
+            attr.array.subarray(start * size, (start + count) * size), size, attr.normalized));
+        }
+        ownedGeometry.add(part);
+        add(part, materials[materialIndex]);
+      }
+      if (flat !== geometry) flat.dispose();
+    }
   });
   scene.updateMatrixWorld(true);
   // Single scattering is integrated by the shared shadow-tested sunlight pass.

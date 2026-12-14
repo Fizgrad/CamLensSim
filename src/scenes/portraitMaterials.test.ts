@@ -43,3 +43,14 @@ it('keeps iris reflections subtle and non-refractive when cloned for tracing', (
   expect(eye.clearcoatRoughness).toBeCloseTo(.18);
   expect(eye.transmission).toBe(0);
 });
+
+it('limits strand cutouts to hair and keeps the threshold on cloned materials', () => {
+  const create = portraitMaterials();
+  const map = new T.Texture();
+  const hair = create('hair', map).clone();
+  expect(hair.map?.anisotropy).toBe(8);
+  expect(hair.anisotropy).toBe(0);
+  expect(hair.alphaTest).toBe(.4);
+  expect(create('glass', null).alphaTest).toBe(.12);
+  expect(create('eye', null).alphaTest).toBe(.12);
+});

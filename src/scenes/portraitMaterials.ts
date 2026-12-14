@@ -99,8 +99,19 @@ export function portraitMaterials() {
       roughnessMap: kind === 'hair' && map ? strands.get(map) ?? null : tiles.get(kind)?.roughnessMap ?? null,
       sheen: kind === 'cloth' ? 0.19 : 0,
       sheenColor: 0xe2d9db, sheenRoughness: 0.82,
-      opacity, transparent: opacity < 0.99, alphaTest: 0.12,
+      opacity, transparent: opacity < 0.99, alphaTest: kind === 'hair' ? 0.4 : 0.12,
     });
+    if (kind === 'hair' && map) {
+      // WebGLTextures clamps the requested filtering to the hardware limit.
+      map.anisotropy = 8;
+      material.onBeforeRender = renderer => {
+        const coverage = (renderer.getRenderTarget()?.samples ?? 0) > 0;
+        if (material.alphaToCoverage !== coverage) {
+          material.alphaToCoverage = coverage;
+          material.needsUpdate = true;
+        }
+      };
+    }
     material.name = kind;
     material.userData.surface = kind;
     return material;

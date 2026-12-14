@@ -18,15 +18,14 @@ test.beforeEach(async ({ page }) => {
   // Keyboard routing does not need a GPU; exercise the real controls even when
   // the preview is unavailable, keeping these interaction checks inexpensive.
   await page.addInitScript(() => {
-    const original = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (
-      this: HTMLCanvasElement,
-      type: string,
-      ...args: unknown[]
-    ) {
-      if (type === 'webgl2' || type === 'webgl' || type === 'experimental-webgl') return null;
-      return original.call(this, type as '2d', ...(args as []));
-    } as typeof original;
+    const canvas = HTMLCanvasElement.prototype;
+    canvas.getContext = new Proxy(canvas.getContext, {
+      apply(original, target, args) {
+        const [type] = args;
+        if (type === 'webgl2' || type === 'webgl' || type === 'experimental-webgl') return null;
+        return Reflect.apply(original, target, args);
+      },
+    });
   });
   await page.goto('/');
   await expect(page.getByTestId('canvas-host')).toHaveAttribute('data-status', 'unavailable');
@@ -57,7 +56,7 @@ test('camera shortcuts still work after clicking a toolbar button and on the pag
   await expect.poll(async () => Number(await pose(page).getAttribute('data-z')))
     .toBeLessThan(beforeZ - 0.3);
 
-  await page.locator('h1').click();
+  await grid.blur();
   const beforeY = Number(await pose(page).getAttribute('data-y'));
   await holdKey(page, 'Space');
   await expect.poll(async () => Number(await pose(page).getAttribute('data-y')))
@@ -65,7 +64,7 @@ test('camera shortcuts still work after clicking a toolbar button and on the pag
 });
 
 test('releasing a movement key after focusing an input stops the camera', async ({ page }) => {
-  await page.locator('h1').click();
+  await expect(page.locator('body')).toBeFocused();
   const beforeZ = Number(await pose(page).getAttribute('data-z'));
   await page.keyboard.down('w');
   await page.clock.fastForward(500);
@@ -85,7 +84,7 @@ test('camera shortcuts respect key events already handled by the page', async ({
       if (event.code === 'KeyW') event.preventDefault();
     });
   });
-  await page.locator('h1').click();
+  await expect(page.locator('body')).toBeFocused();
   const beforeZ = await pose(page).getAttribute('data-z');
   await holdKey(page, 'w');
   await expect(pose(page)).toHaveAttribute('data-z', beforeZ!);

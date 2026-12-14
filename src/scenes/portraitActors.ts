@@ -1,4 +1,3 @@
-import { buildPortrait } from './buildPortrait';
 import { studioPortrait, poseStudioPortrait } from './studioPortraits';
 import { preparedMesh } from './preparedMesh';
 import * as T from 'three';
@@ -6,7 +5,7 @@ import { deinterleaveGeometry } from 'three/examples/jsm/utils/BufferGeometryUti
 import { asset, type Character, type Stance } from './portraitOptions';
 import { portraitScene } from './portrait';
 import { costumeTrim, portraitMaterials, skinResponse, type Surface } from './portraitMaterials';
-import { bindDress, bindHead, poseRig, type Joint } from './portraitRig';
+import { bindDress, bindPortrait, poseRig, type Joint } from './portraitRig';
 import { shadePortrait } from './portraitOcclusion';
 
 const textureLoader = new T.TextureLoader();
@@ -105,35 +104,6 @@ async function miku(url: string) {
   return mesh;
 }
 
-async function jahoda(url: string) {
-  const source = await buildPortrait(url) as T.Mesh;
-  const geo = source.geometry.scale(0.01, 0.01, 0.01);
-  const maps = await Promise.all(['颜','髮','体'].map(name =>
-    texture('/genshin-impact-jahoda/textures/' + name + '.png', true)));
-  // The FBX contains overlapping expression sheets and additive effect passes.
-  const surface = portraitMaterials();
-  const glass = surface('glass', null, 0.52);
-  glass.color.set('#b25267');
-  glass.roughness = 0.18;
-  const list = [surface('skin', maps[0]), surface('hair', maps[1]), surface('cloth', maps[2]),
-    surface('eye', maps[2]), glass, surface('skin', maps[2]), surface('leather', maps[1])];
-  costumeTrim(list[2]);
-  const groups = geo.groups.slice();
-  geo.clearGroups();
-  const indices: number[] = [];
-  for (const { start, count, materialIndex: i = 0 } of groups) {
-    if ((i >= 8 && i < 15) || i >= 24) continue;
-    // Iris UVs use the body atlas but must follow the head rotation.
-    const material = i === 7 ? 3 : i === 23 ? 4 : i === 17 ? 6 : i === 21 || i === 22 ? 5 : i < 8 ? 0 : i < 18 ? 1 : 2;
-    geo.addGroup(indices.length, count, material);
-    for (let j = start; j < start + count; j++) indices.push(j);
-  }
-  geo.setIndex(indices);
-  const mesh = new T.SkinnedMesh(geo, list);
-  bindHead(mesh);
-  return mesh;
-}
-
 async function furina(url: string) {
   const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
   const { scene } = await new GLTFLoader().loadAsync(url);
@@ -192,24 +162,27 @@ function landmarks(root: T.Group) {
 const rest = new WeakMap<T.Object3D, T.Quaternion>();
 
 async function importedActor(id: string, url: string) {
-  const { geo, parts, head } = await preparedMesh(id, url);
+  const { geo, parts, bones } = await preparedMesh(id, url);
+  if (!bones) throw new Error('Missing portrait rig for ' + id);
   const surface = portraitMaterials();
-  const mesh = new T.SkinnedMesh(geo, parts.map(({ kind, map }) => surface(kind, map)));
+  const mesh = new T.SkinnedMesh(geo, parts.map(({ kind, map }) => {
+    const material = surface(kind, kind === 'glass' ? null : map, kind === 'glass' ? .52 : 1);
+    if (id === 'jahoda') {
+      if (kind === 'cloth') costumeTrim(material);
+      if (kind === 'glass') {
+        material.color.set('#b25267');
+        material.roughness = .18;
+      }
+    }
+    // Lynae stores hair coverage on a 0–102 scale instead of 0–255.
+    if (id === 'lynae' && kind === 'hair') material.alphaTest *= 102 / 255;
+    // The costume atlas uses alpha as a mask even on opaque arms and legs.
+    if (id === 'cartethyia' && kind === 'skin' &&
+        parts.some(part => part.kind === 'cloth' && part.map === map)) material.alphaTest = 0;
+    return material;
+  }));
   mesh.name = id;
-  const joints = new Uint16Array(head.length * 4), weights = new Float32Array(head.length * 4);
-  for (let i = 0; i < head.length; i++) {
-    joints[i * 4] = 1;
-    weights[i * 4] = head[i];
-    weights[i * 4 + 1] = 1 - head[i];
-  }
-  geo.setAttribute('skinIndex', new T.BufferAttribute(joints, 4));
-  geo.setAttribute('skinWeight', new T.BufferAttribute(weights, 4));
-  const base = new T.Bone(), neck = new T.Bone();
-  neck.name = 'Head';
-  neck.position.set(0, -0.075, -0.05);
-  mesh.add(base);
-  base.add(neck);
-  mesh.bind(new T.Skeleton([base, neck]));
+  bindPortrait(mesh, bones);
   return mesh;
 }
 
@@ -221,7 +194,7 @@ export async function makeActor(character: Character, stance: Stance) {
     actor.userData.character = character.id;
     return setActorPose(actor, stance);
   }
-  const load = character.id === 'miku' ? miku : character.id === 'furina' ? furina : character.id === 'jahoda' ? jahoda : undefined;
+  const load = character.id === 'miku' ? miku : character.id === 'furina' ? furina : undefined;
   actor.add(load ? await load(character.url) : await importedActor(character.id, character.url));
   actor.userData.character = character.id;
   actor.traverse(o => {
@@ -264,7 +237,8 @@ export function setActorPose(actor: T.Group, stance: Stance) {
   // Project the near shoulder onto the visible sleeve/skin for depth shortcuts.
   const right = stance.body > 0;
   const joint = actor.getObjectByName(right ? '右腕' : '左腕') ??
-    actor.getObjectByName(right ? 'Right_arm_085' : 'Left_arm_059');
+    actor.getObjectByName(right ? 'Right_arm_085' : 'Left_arm_059') ??
+    actor.getObjectByName(right ? 'UpperArm_R' : 'UpperArm_L');
   const shoulder = joint?.getWorldPosition(new T.Vector3()) ??
     new T.Vector3(right ? -0.12 : 0.12, 1.25, 0).applyQuaternion(actor.quaternion);
   const view = portraitScene.defaultPose;

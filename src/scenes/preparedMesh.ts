@@ -1,4 +1,6 @@
 import * as T from 'three';
+import type { Joint } from './portraitRig';
+import { deinterleaveGeometry } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { asset } from './portraitOptions';
 import reviewed from './portraitSurfaces.json';
 import type { Surface } from './portraitMaterials';
@@ -42,14 +44,25 @@ export async function preparedMesh(id: string, url: string) {
   if (!response.ok) throw new Error('无法读取模型 ' + id);
   const data = await response.arrayBuffer();
   const offset = new DataView(data).getUint32(0, true);
-  const { vertices, groups }: { vertices: number; groups: Part[] } =
+  const { vertices, groups, bones }: { vertices: number; groups: Part[]; bones?: Joint[] } =
     JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, offset - 4)));
   const geo = new T.BufferGeometry();
-  for (const [key, start, size] of [['position', 0, 3], ['normal', 3, 3], ['uv', 6, 2]] as const) {
-    geo.setAttribute(key, new T.BufferAttribute(new Float32Array(data, offset + vertices * start * 4, vertices * size), size));
+  const fields = [['position', 0, 3], ['normal', 3, 3], ['uv', 6, 2]] as const;
+  if (bones) {
+    const buffer = new T.InterleavedBuffer(new Float32Array(data, offset, vertices * 8), 8);
+    for (const [key, start, size] of fields) {
+      geo.setAttribute(key, new T.InterleavedBufferAttribute(buffer, size, start));
+    }
+    deinterleaveGeometry(geo);
+    geo.setAttribute('skinIndex', new T.BufferAttribute(new Uint16Array(data, offset + vertices * 32, vertices * 4), 4));
+    geo.setAttribute('skinWeight', new T.BufferAttribute(new Float32Array(data, offset + vertices * 40, vertices * 4), 4));
+  } else {
+    // The robin is a static posed mesh and still uses the planar layout.
+    for (const [key, start, size] of fields) {
+      geo.setAttribute(key, new T.BufferAttribute(new Float32Array(data, offset + vertices * start * 4, vertices * size), size));
+    }
   }
-  const head = new Float32Array(data, offset + vertices * 32, vertices);
-  geo.setIndex(new T.BufferAttribute(new Uint32Array(data, offset + vertices * 36), 1));
+  geo.setIndex(new T.BufferAttribute(new Uint32Array(data, offset + vertices * (bones ? 56 : 36)), 1));
   const maps = new Map<string, T.Texture>();
   await Promise.all([...new Set(groups.map(g => g.map))].map(async name => {
     const path = asset('/' + id + '/' + name);
@@ -64,5 +77,5 @@ export async function preparedMesh(id: string, url: string) {
     geo.addGroup(start, count, index);
     return { kind, map: maps.get(map)! };
   });
-  return { geo, parts, head };
+  return { geo, parts, bones };
 }

@@ -111,13 +111,15 @@ export const portraitScene: SceneDefinition = {
     const sun = new THREE.DirectionalLight('#fff0df', 1.98);
     sun.name = 'portrait-sunlight';
     sun.position.set(-3.2, 5.5, -2);
-    sun.target.position.set(0, 1.3, 0);
+    // Every stance aligns to eyePoint. Centre the shadow volume between feet and crown.
+    sun.target.position.set(eyePoint.x, .95, eyePoint.z);
     positionAfternoonSun(sun, 10, sky.sunDirection);
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 0.5, far: 30 });
-    sun.shadow.bias = -0.00015;
-    sun.shadow.normalBias = 0.0025;
+    Object.assign(sun.shadow.camera, { left: -1.4, right: 1.4, top: 1.4, bottom: -1.4, near: 0.5, far: 30 });
+    sun.shadow.camera.updateProjectionMatrix();
+    sun.shadow.bias = -0.000035;
+    sun.shadow.normalBias = 0.0009;
     sun.shadow.radius = 1.5;
     scene.add(sun, sun.target);
     const solarModel = addVisibleSun(scene, sun, 48);

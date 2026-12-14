@@ -1,4 +1,4 @@
-import { skinResponse } from './portraitMaterials';
+import { portraitMaterials, skinResponse } from './portraitMaterials';
 import { buildPortrait } from './buildPortrait';
 import * as T from 'three';
 import type { Character, Stance } from './portraitOptions';
@@ -24,9 +24,28 @@ export async function studioPortrait(character: Character) {
   fabric.minFilter = T.LinearMipmapLinearFilter;
   fabric.generateMipmaps = fabric.needsUpdate = true;
   const skin = new Map<T.MeshStandardMaterial, T.MeshPhysicalMaterial>();
+  const iris = portraitMaterials()('eye', null);
+  iris.name = 'Chestnut';
+  iris.vertexColors = true;
+  // Spring has a dark, vertex-painted iris without a separate corneal surface.
+  iris.clearcoat = .32;
+  iris.clearcoatRoughness = .14;
+  iris.roughness = .14;
+  iris.ior = 1.55;
+  iris.specularIntensity = 1;
+  const glints: T.Mesh[] = [];
   scene.traverse(o => {
     if (o instanceof T.Mesh) {
+      if (/^(Glint|Catchlight)/.test(o.name) || o.material.name === 'Catchlight') {
+        glints.push(o);
+        return;
+      }
       o.castShadow = o.receiveShadow = true;
+      if (o.material.name === 'Chestnut') {
+        o.material.dispose();
+        o.material = iris;
+        return;
+      }
       if (['Complexion', 'Warm ivory'].includes(o.material.name)) {
         const source = o.material;
         if (!skin.has(source)) {
@@ -42,9 +61,14 @@ export async function studioPortrait(character: Character) {
         o.material.bumpMap = fabric;
         o.material.bumpScale = .00038;
       }
-      if (o.material.name === 'Chestnut' || o.material.name === 'Catchlight') o.material.userData.surface = 'eye';
     }
   });
+  // Remove after traversal so neither AO nor the tracing scene sees fixed glints.
+  for (const mesh of glints) {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    for (const material of [mesh.material].flat()) material.dispose();
+  }
   return scene;
 }
 

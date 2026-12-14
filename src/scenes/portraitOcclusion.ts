@@ -22,14 +22,16 @@ const originals = new WeakMap<T.BufferGeometry, T.BufferAttribute | null>();
 // Studio geometry and poses are deterministic. Reuse the visibility field
 // when the photographer returns to a previously seen stance.
 const studioCache = new WeakMap<T.Group, Map<string, Float32Array>>();
-const workers = new WeakMap<T.Group, () => void>();
+const workers = new WeakMap<T.Group, { worker: Worker; release: () => void }>();
 
 export function originalColors(geometry: T.BufferGeometry) {
   return originals.get(geometry);
 }
 
 export function shadePortrait(root: T.Group) {
-  workers.get(root)?.();
+  // Cancel unfinished poses. A completed worker can service the next pose
+  // without parsing and compiling the visibility module again.
+  if (root.userData.aoPending) workers.get(root)?.release();
   root.updateMatrixWorld(true);
   const meshes: T.Mesh[] = [];
   root.traverseVisible(o => {
@@ -103,23 +105,30 @@ export function shadePortrait(root: T.Group) {
   }
   const buffers: Buffers = { xyz, normals, triangles };
   if (typeof Worker === 'undefined') return apply(visibility(buffers));
-  const worker = new Worker(new URL('./portraitVisibility.worker.ts', import.meta.url), { type: 'module' });
-
+  let job = workers.get(root);
+  if (!job) {
+    const worker = new Worker(new URL('./portraitVisibility.worker.ts', import.meta.url), { type: 'module' });
+    const geometry = meshes[0].geometry;
+    const release = () => {
+      worker.terminate();
+      geometry.removeEventListener('dispose', release);
+      if (workers.get(root)?.worker === worker) {
+        workers.delete(root);
+        root.userData.aoPending = false;
+      }
+    };
+    job = { worker, release };
+    workers.set(root, job);
+    geometry.addEventListener('dispose', release);
+    worker.onerror = release;
+  }
+  const { worker, release } = job;
   root.userData.aoPending = true;
-  const release = () => {
-    worker.terminate();
-    meshes[0].geometry.removeEventListener('dispose', release);
-    if (workers.get(root) === release) workers.delete(root);
-  };
-  workers.set(root, release);
-  meshes[0].geometry.addEventListener('dispose', release);
   worker.onmessage = ({ data }) => {
-    if (workers.get(root) === release) apply(data);
-    release();
-  };
-  worker.onerror = () => {
-    root.userData.aoPending = false;
-    release();
+    if (workers.get(root) !== job) return;
+    worker.onmessage = null;
+    if (!root.getObjectByName('UpperArm_L')) release();
+    apply(data);
   };
   worker.postMessage(buffers, [xyz.buffer, normals.buffer, triangles.buffer]);
 }

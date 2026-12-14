@@ -3,7 +3,7 @@ import * as T from 'three';
 const profiles = {
   // Base roughness, metalness, relief, clear coat. The maps modulate these values.
   skin: [0.56, 0, 0.075, 0.025],
-  hair: [0.41, 0, 0.135, 0.07],
+  hair: [0.35, 0, 0, 0.1],
   cloth: [0.88, 0, 0.19, 0],
   leather: [0.43, 0, 0.11, 0.13],
   metal: [0.29, 0.82, 0.035, 0.09],
@@ -22,9 +22,7 @@ function detail(kind: Surface) {
   for (let i = 0; i < n; i++) {
     const x = i % size, y = i >> 7;
     const weave = Math.cos(x * Math.PI / 2) * Math.sin(y * Math.PI / 2);
-    const fibre = Math.sin(x * Math.PI * 0.5 + Math.sin(y * Math.PI / 64));
-    height[i] = kind === 'cloth' ? 0.6 * weave + random() * 0.4 :
-      kind === 'hair' ? 0.45 * fibre + random() * 0.2 : random() ** 3;
+    height[i] = kind === 'cloth' ? 0.6 * weave + random() * 0.4 : random() ** 3;
     const r = Math.round(255 * (0.86 + 0.08 * height[i] + random() * 0.06));
     rough.set([r, r, r, 255], 4 * i);
   }
@@ -47,19 +45,58 @@ function detail(kind: Surface) {
   return { normalMap: tile(normal), roughnessMap: tile(rough) };
 }
 
+// Follow painted locks in UV space. Keep bright ridges smoother than their
+// flanks, damping reflections where the luminance changes across strands.
+function strandRoughness(atlas: T.Texture) {
+  if (!atlas.image || typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  const image = atlas.image as CanvasImageSource & { width: number; height: number };
+  const scale = Math.min(1, 1024 / Math.max(image.width, image.height));
+  const w = canvas.width = Math.max(1, Math.round(image.width * scale));
+  const h = canvas.height = Math.max(1, Math.round(image.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(image, 0, 0, w, h);
+  const pixels = ctx.getImageData(0, 0, w, h).data;
+  const luma = new Uint8Array(w * h);
+  for (let i = 0; i < luma.length; i++) {
+    const j = 4 * i;
+    luma[i] = .213 * pixels[j] + .715 * pixels[j + 1] + .072 * pixels[j + 2];
+  }
+  const data = new Uint8Array(pixels.length);
+  for (let i = 0; i < luma.length; i++) {
+    const x = i % w;
+    const dx = luma[x ? i - 1 : i] - luma[x < w - 1 ? i + 1 : i];
+    const dy = luma[i >= w ? i - w : i] - luma[i < luma.length - w ? i + w : i];
+    const edge = Math.min(32, Math.sqrt(dx * dx + dy * dy));
+    data[4 * i + 1] = Math.min(255, 247 - .15 * luma[i] + edge);
+    data[4 * i + 3] = 255;
+  }
+  const map = new T.DataTexture(data, w, h);
+  map.flipY = atlas.flipY;
+  map.wrapS = atlas.wrapS;
+  map.wrapT = atlas.wrapT;
+  map.generateMipmaps = true;
+  map.minFilter = T.LinearMipmapLinearFilter;
+  map.magFilter = T.LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}
+
 // Share maps within an actor. disposeScene owns them for that actor's lifetime.
 export function portraitMaterials() {
+  const strands = new Map<T.Texture, T.DataTexture | null>();
   const tiles = new Map<Surface, ReturnType<typeof detail>>();
   return (kind: Surface, map: T.Texture | null, opacity = 1) => {
     const [roughness, metalness, relief, clearcoat] = profiles[kind];
     if (relief && !tiles.has(kind)) tiles.set(kind, detail(kind));
+    if (kind === 'hair' && map && !strands.has(map)) strands.set(map, strandRoughness(map));
     const material = new T.MeshPhysicalMaterial({
       ...tiles.get(kind), map, roughness, metalness, clearcoat,
       normalScale: new T.Vector2(relief, relief), side: T.DoubleSide,
       clearcoatRoughness: kind === 'eye' ? 0.18 : 0.24,
       specularIntensity: kind === 'eye' ? 0.4 : 1,
-      anisotropy: kind === 'hair' ? 0.45 : 0,
-      anisotropyRotation: Math.PI / 2,
+      roughnessMap: kind === 'hair' && map ? strands.get(map) ?? null : tiles.get(kind)?.roughnessMap ?? null,
       sheen: kind === 'cloth' ? 0.19 : 0,
       sheenColor: 0xe2d9db, sheenRoughness: 0.82,
       opacity, transparent: opacity < 0.99, alphaTest: 0.12,

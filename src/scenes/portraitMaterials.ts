@@ -8,7 +8,7 @@ const profiles = {
   leather: [0.43, 0, 0.11, 0.13],
   metal: [0.29, 0.82, 0.035, 0.09],
   gem: [0.19, 0.23, 0, 0.6],
-  eye: [0.22, 0, 0, 0.75],
+  eye: [0.26, 0, 0, 0.2],
   glass: [0.17, 0, 0, 0.85],
 } as const;
 export type Surface = keyof typeof profiles;
@@ -56,7 +56,8 @@ export function portraitMaterials() {
     const material = new T.MeshPhysicalMaterial({
       ...tiles.get(kind), map, roughness, metalness, clearcoat,
       normalScale: new T.Vector2(relief, relief), side: T.DoubleSide,
-      clearcoatRoughness: kind === 'eye' ? 0.085 : 0.24,
+      clearcoatRoughness: kind === 'eye' ? 0.18 : 0.24,
+      specularIntensity: kind === 'eye' ? 0.4 : 1,
       anisotropy: kind === 'hair' ? 0.45 : 0,
       anisotropyRotation: Math.PI / 2,
       sheen: kind === 'cloth' ? 0.19 : 0,

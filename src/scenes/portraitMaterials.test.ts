@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import * as T from 'three';
 import reviews from './portraitSurfaces.json';
-import { complexion, skinResponse } from './portraitMaterials';
+import { complexion, portraitMaterials, skinResponse } from './portraitMaterials';
 
 it('keeps reviewed skin intervals ordered and inside the original atlas groups', () => {
   for (const groups of Object.values(reviews)) {
@@ -35,4 +35,11 @@ it('retains opaque warm scatter on cloned materials and keeps costume vertices n
   expect(colors.getY(0)).toBeLessThan(colors.getY(1));
   expect(colors.getZ(2)).toBeLessThan(colors.getY(2));
   expect(colors.getY(3)).toBe(1);
+});
+
+it('keeps iris reflections subtle and non-refractive when cloned for tracing', () => {
+  const eye = portraitMaterials()('eye', null).clone();
+  expect(eye.clearcoat).toBeCloseTo(.2);
+  expect(eye.clearcoatRoughness).toBeCloseTo(.18);
+  expect(eye.transmission).toBe(0);
 });

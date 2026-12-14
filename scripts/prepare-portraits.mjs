@@ -1,6 +1,6 @@
 // Retain the rest skeleton and skin weights, omitting the PMX physics and source archive.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 
 const base = 'models/miku/source/Miku';
 const output = 'models/prepared/miku.bin';
@@ -81,7 +81,5 @@ if (existsSync(base + '.pmx') || existsSync(base + '.rar')) {
     mkdirSync('models/prepared', { recursive: true });
     writeFileSync(output, packed);
   }
-} else if (existsSync(output)) {
-  rmSync(output);
 }
 await import('./prepare-fbx.mjs');

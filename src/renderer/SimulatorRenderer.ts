@@ -6,6 +6,7 @@ import { sensorNoiseShader } from './sensorNoiseShader';
 import type { PathTracingPreview } from './pathTracing';
 import { createSunlightMaterial, sunlightComposite } from './sunlight';
 import * as THREE from 'three';
+import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import { createDofDiskSamples } from './dofSampling';
 import { RENDER_QUALITY, RENDER_QUALITY_ORDER, qualityPixelRatio } from '../data/renderQuality';
 import { clamp } from '../domain/camera';
@@ -118,6 +119,12 @@ export class SimulatorRenderer {
   private readonly foregroundMaterial: THREE.ShaderMaterial;
   private readonly bokehMaterial: THREE.ShaderMaterial;
   private readonly compositeMaterial: THREE.ShaderMaterial;
+  private readonly edgeFilter = new THREE.ShaderMaterial({
+    ...FXAAShader,
+    uniforms: THREE.UniformsUtils.clone(FXAAShader.uniforms),
+    depthTest: false, depthWrite: false, toneMapped: false,
+  });
+  private displayFrame: THREE.FramebufferTexture | null = null;
   private readonly traceCompositeMaterial: THREE.ShaderMaterial;
 
   private readonly sunlightMaterial: THREE.ShaderMaterial | null;
@@ -735,6 +742,8 @@ export class SimulatorRenderer {
   }
 
   private disposeTargets() {
+    this.displayFrame?.dispose();
+    this.displayFrame = null;
     this.sunlightTarget?.dispose();
     this.sunlightTarget = null;
     this.sceneTarget?.dispose();
@@ -770,6 +779,26 @@ export class SimulatorRenderer {
     });
   }
 
+  private present(material: THREE.ShaderMaterial) {
+    this.quad.material = material;
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.quadScene, this.quadCamera);
+    if (this.quality !== 'fine') return;
+
+    // FXAA works in display space, after exposure, depth of field and tone mapping.
+    // Keep it out of the linear radiance history and the depth/colour guides.
+    if (!this.displayFrame) {
+      const frame = new THREE.FramebufferTexture(this.bufferWidth, this.bufferHeight);
+      frame.minFilter = frame.magFilter = THREE.LinearFilter;
+      this.displayFrame = frame;
+      this.edgeFilter.uniforms.tDiffuse.value = frame;
+      this.edgeFilter.uniforms.resolution.value.set(1 / this.bufferWidth, 1 / this.bufferHeight);
+    }
+    this.renderer.copyFramebufferToTexture(this.displayFrame);
+    this.quad.material = this.edgeFilter;
+    this.renderer.render(this.quadScene, this.quadCamera);
+  }
+
   private renderFrame() {
     const sceneTarget = this.sceneTarget;
     if (!sceneTarget) return;
@@ -789,9 +818,7 @@ export class SimulatorRenderer {
         this.renderer.setRenderTarget(null);
         const { samples, texture } = this.pathPreview.render(sceneTarget.depthTexture!, sceneTarget.texture);
         this.traceCompositeMaterial.uniforms.tColor.value = texture ?? sceneTarget.texture;
-        this.quad.material = this.traceCompositeMaterial;
-        this.renderer.setRenderTarget(null);
-        this.renderer.render(this.quadScene, this.quadCamera);
+        this.present(this.traceCompositeMaterial);
         this.host.dataset.renderMode = 'pathtraced';
         this.host.dataset.pathSamples = String(samples);
         this.host.dataset.pathDenoised = String(!!texture);
@@ -858,9 +885,7 @@ export class SimulatorRenderer {
       this.renderer.render(this.quadScene, this.quadCamera);
     }
 
-    this.quad.material = this.compositeMaterial;
-    this.renderer.setRenderTarget(null);
-    this.renderer.render(this.quadScene, this.quadCamera);
+    this.present(this.compositeMaterial);
     this.onStatus('ready');
     if (this.traceRequested && this.traceSupported && this.pathPreview) this.invalidate();
   }
@@ -1141,6 +1166,7 @@ export class SimulatorRenderer {
     this.bokehMaterial.dispose();
     this.nearRadiusMaterial.dispose(); this.prefilterMaterial.dispose(); this.foregroundMaterial.dispose();
     this.compositeMaterial.dispose();
+    this.edgeFilter.dispose();
     this.traceCompositeMaterial.dispose();
     this.sunlightMaterial?.dispose();
     this.quad.geometry.dispose();

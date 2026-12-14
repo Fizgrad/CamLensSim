@@ -37,13 +37,24 @@ export class PathTracingPreview {
     installTracerPlanarFocus(this.tracer);
     installTracerSolarBackground(this.tracer, this.physicalWorld.solar);
     installTracerShadowRayCorrection(this.tracer);
-    // Preserve the native detail of the 512px hair, wood and fabric maps.
-    this.tracer.textureSize.set(512, 512);
+    // All texture layers share a size. Limit the RGBA8 array to roughly 128 MiB
+    // on texture-heavy scenes, while keeping high-resolution portrait maps sharp.
+    const maps = new Set<THREE.Texture>();
+    this.physicalWorld.scene.traverse(object => {
+      if (!(object instanceof THREE.Mesh)) return;
+      for (const material of [object.material].flat()) {
+        for (const value of Object.values(material)) {
+          if (value instanceof THREE.Texture) maps.add(value);
+        }
+      }
+    });
+    const size = maps.size <= 32 ? 1024 : maps.size <= 56 ? 768 : 512;
+    this.tracer.textureSize.set(size, size);
     // Supported by the pinned runtime, omitted from its TypeScript declarations.
     Object.assign(this.tracer, { stableNoise: true });
     this.tracer.bounces = 8;
     this.tracer.transmissiveBounces = 8;
-    this.tracer.filterGlossyFactor = 0.25;
+    this.tracer.filterGlossyFactor = 0.1;
     this.tracer.multipleImportanceSampling = true;
     this.tracer.tiles.set(2, 2);
     this.tracer.renderDelay = 0;

@@ -3,7 +3,7 @@ import { expect, test } from './fixtures';
 test.use({ renderWidth: 240 });
 
 test('switches portrait subjects and poses without resetting the lens or camera', async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(300_000);
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
@@ -16,8 +16,7 @@ test('switches portrait subjects and poses without resetting the lens or camera'
   await page.getByLabel('镜头预设').selectOption('prime-85');
   const position = await page.getByTestId('camera-pose').textContent();
   const ids = await picker.locator('option').evaluateAll(options => options.map(o => (o as HTMLOptionElement).value));
-  expect(ids.slice(0, 2)).toEqual(['spring', 'academy']);
-  expect(ids).toEqual(['spring', 'academy', 'miku', 'furina', 'jahoda', 'cartethyia', 'phoebe', 'phrolova', 'lynae', 'denia', 'chisa', 'summer', 'elysia', 'maid'].filter(id => ids.includes(id)));
+  expect(ids).toEqual(['spring', 'academy', 'miku', 'furina', 'jahoda', 'cartethyia', 'phoebe', 'phrolova', 'lynae', 'denia', 'chisa', 'summer', 'elysia', 'maid']);
   await expect(host).toHaveAttribute('data-character', ids[0]);
   for (const id of ids) {
     await picker.selectOption(id);

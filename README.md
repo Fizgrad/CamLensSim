@@ -38,7 +38,7 @@ npm run dev
 
 网站内置「晴禾 · 春日」和「学院风 · 原版」，默认选中晴禾。两者支持站立、回眸及歪头构图，手势固定。晴禾单独在 Blender 4.3.2 中生成，可编辑源文件为 `art/Spring.blend`，网页加载 `src/scenes/assets/spring.glb`。运行 `blender -b --factory-startup -P scripts/sculpt_spring.py` 将重新生成并覆盖这两个文件，手工修改后请先另存。手动导出 GLB 时应保留 SpringHead 的枢轴、Chestnut 和 Catchlight 材质以及顶点颜色。
 
-其他人物使用本地素材。请按下列路径放置文件，保留原包的同级 `textures/` 目录，再运行 `npm run dev` 或 `npm run build`。
+另有 12 款角色或服装随仓库提供运行时资源，可直接选择。如需重新生成，请按下列路径放置源文件，保留原包的同级 `textures/` 目录，再运行 `npm run dev` 或 `npm run build`。
 
 - 初音未来使用 `models/miku/source/Miku.rar` 中的 `Miku.pmx` 和外置 PNG。解包需要支持 RAR 的系统 tar，也可直接放置 `models/miku/source/Miku.pmx`。部件来源为 Tda、Samsink、Alan Smithy。
 - 芙宁娜使用 `models/genshin-impact-furina/source/genshin_impact_-_furina.glb` 的骨骼和内嵌贴图。
@@ -46,7 +46,7 @@ npm run dev
 - 卡提希娅、菲比、弗洛洛、琳奈、达妮娅、千咲（含泳装）和爱莉希雅（含女仆装）的目录名见 `scripts/prepare-fbx.mjs`。支持对应的原始 FBX、ZIP 和 RAR 文件。千咲常服的基础贴图从压缩包内提取。
 - 林间知更鸟优先使用 `models/eurasian-robin-free-download/source/eurasian robin_free.zip` 中的停栖姿势和同级 textures 目录的羽色贴图。缺少模型时保留程序生成的知更鸟。
 
-这些适配依赖具体模型的材质分组和骨骼名称。`models/` 在 Git 忽略列表中。本地构建会把已识别的模型资源写入 `dist/`，公开部署前需确认各素材的分发许可。
+这些适配依赖具体模型的材质分组和骨骼名称。Git 跟踪发布所需的人物模型和贴图，默认忽略 `models/` 中的其他文件。未安装原始素材时，构建会保留已打包的人物。本地构建会把已识别的模型资源写入 `dist/`，公开部署前需确认各素材的分发许可。
 
 ## 开发与部署
 

@@ -65,11 +65,16 @@ export class PathTracingDenoiser {
           float colorError = abs(denoiseLuminance(sampleColor) - denoiseLuminance(center));
           float weight = exp(-float(x * x + y * y) / 4.0
             - planeError / max(0.008, depth * 0.008)
-            - dot(deltaGuide, deltaGuide) / mix(0.025, 0.006, detail)
+            - dot(deltaGuide, deltaGuide) / mix(0.012, 0.002, detail)
             - colorError / max(sigma, 0.001));
           sum += sampleColor * weight; weights += weight;
         }
-        gl_FragColor = vec4(mix(center, sum / max(weights, 0.00001), passStrength), 1.0);
+        // A single raster depth cannot describe mixed subpixel coverage. As
+        // paths converge, preserve the camera rays' own antialiased silhouette.
+        vec2 discontinuity = abs(forward - backward) / max(depth, 0.001);
+        float edge = smoothstep(0.01, 0.05, max(discontinuity.x, discontinuity.y));
+        float strength = passStrength * (1.0 - edge * detail * 0.85);
+        gl_FragColor = vec4(mix(center, sum / max(weights, 0.00001), strength), 1.0);
       }
     `,
   });
@@ -85,16 +90,16 @@ export class PathTracingDenoiser {
     u.planes.value.set(camera.near, camera.far);
     u.tDepth.value = depth; u.tGuide.value = guide;
     // Gradually relax filtering as more independent paths resolve fine detail.
-    u.colorSigma.value = Math.max(0.22, 2.8 / Math.sqrt(Math.max(1, samples)));
+    u.colorSigma.value = Math.max(0.08, 2.8 / Math.sqrt(Math.max(1, samples)));
     // At convergence, fade the wide taps first. A fixed three-pass filter
     // otherwise treats reflection detail absent from the raster guide as noise.
-    const detail = THREE.MathUtils.smoothstep(samples, 28, 128);
+    const detail = THREE.MathUtils.smoothstep(samples, 28, 96);
     u.detail.value = detail;
     let texture = source.texture;
     const strengths = [
-      1 - 0.58 * THREE.MathUtils.smoothstep(samples, 128, 512),
-      1 - 0.92 * THREE.MathUtils.smoothstep(samples, 64, 256),
-      1 - THREE.MathUtils.smoothstep(samples, 28, 96),
+      0.18 + 0.82 / Math.sqrt(1 + (Math.max(samples - 28, 0) / 56) ** 2),
+      1 - THREE.MathUtils.smoothstep(samples, 28, 64),
+      1 - THREE.MathUtils.smoothstep(samples, 28, 44),
     ];
     for (let pass = 0; pass < strengths.length; pass++) {
       if (strengths[pass] === 0) break;

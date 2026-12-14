@@ -2,7 +2,7 @@
 // FBX morph targets, embedded images or duplicate expression passes.
 import { rigInputs, skinPortrait } from './portrait-skin.mjs';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { StaticGeometryGenerator } from 'three-mesh-bvh';
 import * as T from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
@@ -35,7 +35,7 @@ function prepare(id, folder) {
   const source = base + '/source';
   const file = existsSync(source) && readdirSync(source).find(f => /\.(zip|rar|fbx)$/i.test(f));
   if (!file || (id !== 'chisa' && !existsSync(base + '/textures'))) {
-    if (existsSync(output)) rmSync(output);
+    // A Pages checkout includes the prepared portraits without their source archives.
     return;
   }
   const path = source + '/' + file;

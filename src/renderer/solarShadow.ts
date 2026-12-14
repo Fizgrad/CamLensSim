@@ -12,7 +12,10 @@ export const solarShadowGLSL = /* glsl */ `
     p.z += bias;
     if (p.z <= 0.0 || p.z >= 1.0 || any(lessThan(p.xy, vec2(0.0))) || any(greaterThan(p.xy, vec2(1.0)))) return 1.0;
     vec2 texel = 1.0 / mapSize;
-    vec2 search = max(vec2(p.z * solarShadowExtent.z * solarShadowTanRadius) / solarShadowExtent.xy, texel);
+    // On the fine portrait map, half a texel is too narrow to smooth fringe
+    // shadows. The other scenes already filter over more than 1.5 mm.
+    vec2 minRadius = max(texel * 0.5, vec2(0.0015) / solarShadowExtent.xy);
+    vec2 search = max(vec2(p.z * solarShadowExtent.z * solarShadowTanRadius) / solarShadowExtent.xy, max(texel, minRadius));
     float blockers = 0.0, depths = 0.0;
     float center = unpackRGBAToDepth(texture2D(map, p.xy));
     if (center < p.z) { blockers = 1.0; depths = center; }
@@ -24,7 +27,7 @@ export const solarShadowGLSL = /* glsl */ `
     }
     if (blockers == 0.0) return 1.0;
     float gap = max(0.0, p.z - depths / blockers) * solarShadowExtent.z;
-    vec2 radius = max(vec2(gap * solarShadowTanRadius) / solarShadowExtent.xy, texel * 0.5);
+    vec2 radius = max(vec2(gap * solarShadowTanRadius) / solarShadowExtent.xy, minRadius);
     float visibility = 0.0;
     for (int i = 0; i < 32; i++) {
       float fi = float(i) + 0.5, angle = fi * 2.39996323;

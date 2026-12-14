@@ -57,7 +57,20 @@ function strandRoughness(atlas: T.Texture) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
   ctx.drawImage(image, 0, 0, w, h);
-  const pixels = ctx.getImageData(0, 0, w, h).data;
+  const bitmap = ctx.getImageData(0, 0, w, h);
+  const pixels = bitmap.data;
+  // This atlas also paints yellow streaks directly into the turquoise locks.
+  // Neutralise just that hue in the actor's runtime copy, preserving alpha.
+  if (atlas.name === 'hair_miku.png') {
+    for (let i = 0; i < pixels.length; i += 4) {
+      const mix = T.MathUtils.smoothstep(pixels[i] - pixels[i + 2], 0, 20);
+      pixels[i] = T.MathUtils.lerp(pixels[i], .75 * pixels[i + 1], mix);
+      pixels[i + 2] = T.MathUtils.lerp(pixels[i + 2], .95 * pixels[i + 1], mix);
+    }
+    ctx.putImageData(bitmap, 0, 0);
+    atlas.image = canvas;
+    atlas.needsUpdate = true;
+  }
   const luma = new Uint8Array(w * h);
   for (let i = 0; i < luma.length; i++) {
     const j = 4 * i;

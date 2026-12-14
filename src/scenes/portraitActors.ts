@@ -83,6 +83,8 @@ async function miku(url: string) {
   await Promise.all([...new Set(materials.map(m => m.map))].map(async name => {
     if (name) maps.set(name, await texture('/miku/textures/' + name, false));
   }));
+  const hair = maps.get('hair_miku.png');
+  if (hair) hair.name = 'hair_miku.png';
   const surface = portraitMaterials();
   const list: T.Material[] = [];
   for (const [i, { map, color, count, name }] of materials.entries()) {

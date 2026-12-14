@@ -5,7 +5,7 @@ import { asset } from './portraitOptions';
 import reviewed from './portraitSurfaces.json';
 import type { Surface } from './portraitMaterials';
 
-interface Part { kind: Surface; map: string; start: number; count: number }
+interface Part { kind: Surface; map: string; start: number; count: number; opaque?: boolean }
 
 interface Review { start: number; count: number; map: string; skin: number[] }
 const surfaces: Record<string, Record<number, Review>> = reviewed;
@@ -36,6 +36,31 @@ function splitSurfaces(id: string, groups: Part[], indices: Uint32Array) {
     }
     return result;
   });
+}
+
+// These two costume atlases mask the neck along with hidden skin underneath
+// clothing. Keep the covered triangles masked and expose only the neck.
+function separateNeck(id: string, geo: T.BufferGeometry, part: Part): Part[] {
+  if (part.kind !== 'skin' || !['chisa', 'lynae'].includes(id) || part.map !== (id === 'chisa' ? '3.png' : '2.png')) {
+    return [part];
+  }
+  const positions = geo.attributes.position;
+  const indices = geo.index!.array as Uint32Array;
+  const neck: number[] = [];
+  let cursor = part.start;
+  for (let j = part.start; j < part.start + part.count; j += 3) {
+    const a = indices[j], b = indices[j + 1], c = indices[j + 2];
+    if (Math.max(positions.getY(a), positions.getY(b), positions.getY(c)) > -.145) {
+      neck.push(a, b, c);
+    } else {
+      indices[cursor++] = a;
+      indices[cursor++] = b;
+      indices[cursor++] = c;
+    }
+  }
+  indices.set(neck, cursor);
+  return [{ ...part, count: cursor - part.start },
+    { ...part, start: cursor, count: neck.length, opaque: true }].filter(p => p.count > 0);
 }
 
 // Layout written by prepare-fbx.mjs. Attribute blocks share the downloaded buffer.
@@ -73,9 +98,10 @@ export async function preparedMesh(id: string, url: string) {
     map.wrapS = map.wrapT = T.RepeatWrapping;
     maps.set(name, map);
   }));
-  const parts = splitSurfaces(id, groups, geo.index!.array as Uint32Array).map(({ start, count, kind, map }, index) => {
+  const surfaces = splitSurfaces(id, groups, geo.index!.array as Uint32Array);
+  const parts = surfaces.flatMap(part => separateNeck(id, geo, part)).map(({ start, count, kind, map, opaque }, index) => {
     geo.addGroup(start, count, index);
-    return { kind, map: maps.get(map)! };
+    return { kind, map: maps.get(map)!, opaque };
   });
   return { geo, parts, bones };
 }

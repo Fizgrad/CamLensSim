@@ -190,8 +190,12 @@ export function skinPortrait(id, source) {
     const radius = Math.hypot((dx*ay-dy*ax)/length,raw[3*i+2]-a[2]);
     const share = row.reduce((v,[j,w])=>v+(j===arm || j===shoulder ? w : 0),0);
     if (id !== 'chisa' && along > -.025 && along < .135 && radius < .09 && share > .25) {
-      const amount = .8*smooth(.25,.85,share)*smooth(-.025,.05,along)*
-        (1-smooth(.08,.135,along))*(1-smooth(.05,.09,radius));
+      // Lynae's wide white shirt needs a firmer cap than the adjacent belt.
+      const shirt = id === 'lynae' && part[i] === 2;
+      const rigidity = shirt
+        ? .96 * smooth(.25, .5, share) * smooth(-.025, .038, along)
+        : .8 * smooth(.25, .85, share) * smooth(-.025, .05, along);
+      const amount = rigidity * (1-smooth(.08,.135,along)) * (1-smooth(shirt ? .061 : .05, .09, radius));
       for (const pair of row) pair[1] *= 1-amount;
       const existing = row.find(([j])=>j===arm);
       if (existing) existing[1] += amount;

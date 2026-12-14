@@ -165,7 +165,7 @@ async function importedActor(id: string, url: string) {
   const { geo, parts, bones } = await preparedMesh(id, url);
   if (!bones) throw new Error('Missing portrait rig for ' + id);
   const surface = portraitMaterials();
-  const mesh = new T.SkinnedMesh(geo, parts.map(({ kind, map }) => {
+  const mesh = new T.SkinnedMesh(geo, parts.map(({ kind, map, opaque }) => {
     const material = surface(kind, kind === 'glass' ? null : map, kind === 'glass' ? .52 : 1);
     if (id === 'jahoda') {
       if (kind === 'cloth') costumeTrim(material);
@@ -177,8 +177,8 @@ async function importedActor(id: string, url: string) {
     // Lynae stores hair coverage on a 0–102 scale instead of 0–255.
     if (id === 'lynae' && kind === 'hair') material.alphaTest *= 102 / 255;
     // The costume atlas uses alpha as a mask even on opaque arms and legs.
-    if (id === 'cartethyia' && kind === 'skin' &&
-        parts.some(part => part.kind === 'cloth' && part.map === map)) material.alphaTest = 0;
+    if (opaque || (id === 'cartethyia' && kind === 'skin' &&
+        parts.some(part => part.kind === 'cloth' && part.map === map))) material.alphaTest = 0;
     return material;
   }));
   mesh.name = id;

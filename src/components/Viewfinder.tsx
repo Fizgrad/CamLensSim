@@ -1,7 +1,7 @@
 import type { PortraitFrame } from '../domain/portraitFraming';
 import type { Vec3 } from '../domain/types';
 import { disposeScene } from '../scenes/modeling';
-import type { Character, Stance } from '../scenes/portraitOptions';
+import { robinUrl, type Character, type Stance } from '../scenes/portraitOptions';
 import { ViewfinderMeters } from './ViewfinderMeters';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { useCameraControls } from '../controls/useCameraControls';
@@ -92,7 +92,20 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
     import('../renderer/SimulatorRenderer')
       .then(async ({ SimulatorRenderer: Renderer }) => {
         if (cancelled || !host.current) return;
-        let actor;
+        let actor, robin;
+        if (sceneId === 'animal' && robinUrl && !engine.current) {
+          try {
+            const { perchedRobin } = await import('../scenes/perchedRobin');
+            if (cancelled) return;
+            robin = await perchedRobin(robinUrl, getScene(sceneId).defaultFocusPoint);
+          } catch (error) {
+            console.warn('Using procedural robin', error);
+          }
+          if (cancelled || !host.current) {
+            if (robin) disposeScene(robin);
+            return;
+          }
+        }
         if (sceneId === 'portrait' && !character) {
           setSubjectStatus('未找到人物模型，请检查 models 目录并重新启动项目');
         }
@@ -121,7 +134,7 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
           if (actor) setSubjectStatus('');
         }
         try {
-          const instance = engine.current ?? new Renderer(host.current, getScene(sceneId), setStatus, setTraceStatus, actor);
+          const instance = engine.current ?? new Renderer(host.current, getScene(sceneId), setStatus, setTraceStatus, actor, robin);
           if (engine.current && actor) instance.replacePortrait(actor);
           engine.current = instance;
           subject.current = actor ?? null;

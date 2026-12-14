@@ -5,3 +5,9 @@ test-results/
 playwright-report/
 .DS_Store
 .env.local
+
+# Locally supplied character assets and generated meshes
+/models/
+
+# Assistant workspace metadata
+/.workbuddy-ai/

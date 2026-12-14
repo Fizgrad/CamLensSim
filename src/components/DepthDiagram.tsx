@@ -1,17 +1,25 @@
+import type { Vec3 } from '../domain/types';
 import { axialDistanceOrNull, radialDistance, subjectDistance } from '../domain/camera';
 import { formatDistance, type OpticsResult } from '../optics/calculate';
 import { getScene } from '../scenes/registry';
 import { useSimulator } from '../state/simulator';
 import { Icon } from './Icon';
 
-export function DepthDiagram({ optics, sceneId }: { optics: OpticsResult; sceneId: string }) {
+export function DepthDiagram({ optics, sceneId, shoulder, focusEyes }: {
+  optics: OpticsResult; sceneId: string; shoulder?: Vec3; focusEyes?: () => void;
+}) {
   const {
     state: { parameters: p },
     dispatch,
   } = useSimulator();
   const pose = p.pose;
   const fisheye = optics.lensKind === 'fisheye';
-  const entries = getScene(sceneId).landmarks.map((mark) => ({
+  const marks = getScene(sceneId).landmarks.filter(mark =>
+    sceneId !== 'portrait' || mark.id !== 'eyes' || shoulder);
+  if (sceneId === 'portrait' && shoulder) {
+    marks.splice(1, 0, { id: 'shoulder', label: '人物 · 肩部', position: shoulder });
+  }
+  const entries = marks.map((mark) => ({
     mark,
     distance: fisheye ? radialDistance(pose, mark.position) : axialDistanceOrNull(pose, mark.position),
   }));
@@ -71,7 +79,7 @@ export function DepthDiagram({ optics, sceneId }: { optics: OpticsResult; sceneI
               key={mark.id}
               className={inRange(distance) ? 'landmark in-range' : 'landmark'}
               disabled={distance === null}
-              onClick={() => dispatch({ type: 'focusAtPoint', point: mark.position })}
+              onClick={mark.id === 'eyes' && focusEyes ? focusEyes : () => dispatch({ type: 'focusAtPoint', point: mark.position })}
               title={distance === null ? '该物体位于相机后方' : `对焦到${mark.label}`}
             >
               <span className="landmark-dot" />

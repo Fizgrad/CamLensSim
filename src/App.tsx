@@ -1,20 +1,27 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ControlPanel } from './components/ControlPanel';
 import { DepthDiagram } from './components/DepthDiagram';
 import { HelpDialog } from './components/HelpDialog';
 import { Icon } from './components/Icon';
 import { OpticsReadout } from './components/OpticsReadout';
-import { Viewfinder } from './components/Viewfinder';
+import { Viewfinder, type PortraitControls } from './components/Viewfinder';
 import { ReferenceDialog } from './components/ReferenceDialog';
 import { RENDER_QUALITY, RENDER_QUALITY_ORDER } from './data/renderQuality';
-import type { RenderQuality } from './domain/types';
+import { portraitFrames } from './domain/portraitFraming';
+import type { RenderQuality, Vec3 } from './domain/types';
 import { getLens, getSensor } from './data/equipment';
 import { calculateOptics } from './optics/calculate';
 import { SCENES, getScene } from './scenes/registry';
+import { characters, stances, supportsOpenArms } from './scenes/portraitOptions';
 import { useSimulator } from './state/simulator';
 
 export function App() {
   const { state, dispatch } = useSimulator();
+  const [character, setCharacter] = useState(characters[0]);
+  const [shoulder, setShoulder] = useState<Vec3>();
+  const portraitControls = useRef<PortraitControls>(null);
+  const focusEyes = () => portraitControls.current?.focusEyes();
+  const [stance, setStance] = useState(stances[0]);
   const [help, setHelp] = useState(false);
   const [reference, setReference] = useState(false);
   const optics = useMemo(
@@ -128,9 +135,45 @@ export function App() {
                 </label>
               </div>
             </div>
-            <Viewfinder sceneId={state.sceneId} />
+            {scene.id === 'portrait' && character && (
+              <div className="portrait-controls" role="group" aria-label="人像设置">
+                <label className="quality-control">
+                  <span>人物</span>
+                  <select aria-label="选择人物" value={character.id}
+                    onChange={e => {
+                      const next = characters.find(item => item.id === e.target.value)!;
+                      if (next.id !== character.id) setShoulder(undefined);
+                      setCharacter(next);
+                      if (stance.id === 'open' && !supportsOpenArms(next.id)) setStance(stances[0]);
+                    }}>
+                    {characters.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
+                </label>
+                <label className="quality-control">
+                  <span>姿势</span>
+                  <select aria-label="选择姿势" value={stance.id}
+                    onChange={e => {
+                      if (e.target.value !== stance.id) setShoulder(undefined);
+                      setStance(stances.find(item => item.id === e.target.value)!);
+                    }}>
+                    {stances.filter(item => item.id !== 'open' || supportsOpenArms(character.id))
+                      .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
+                </label>
+                <div className="portrait-frames" role="group" aria-label="人像构图">
+                  {portraitFrames.map(frame => (
+                    <button key={frame.id} type="button" className="tool-button" disabled={!shoulder}
+                      onClick={() => portraitControls.current?.frame(frame.id)}>{frame.label}</button>
+                  ))}
+                </div>
+                <button className="tool-button portrait-eye" disabled={!shoulder} onClick={focusEyes}>
+                  眼部对焦
+                </button>
+              </div>
+            )}
+            <Viewfinder sceneId={state.sceneId} character={character} stance={stance} onShoulder={setShoulder} portraitControls={portraitControls} />
             <OpticsReadout optics={optics} />
-            <DepthDiagram optics={optics} sceneId={state.sceneId} />
+            <DepthDiagram optics={optics} sceneId={state.sceneId} shoulder={shoulder} focusEyes={focusEyes} />
             <div className="learning-note">
               <span className="note-icon">
                 <Icon name="aperture" size={19} />

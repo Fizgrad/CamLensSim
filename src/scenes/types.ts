@@ -33,6 +33,8 @@ export interface SceneInstance {
 }
 
 export interface SceneContext {
+  robin?: import('three').Group;
+  portraitActor?: import('three').Group;
   renderer: import('three').WebGLRenderer;
 }
 

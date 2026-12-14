@@ -197,3 +197,21 @@ details:not([open]) .section-heading svg:last-child { transform:rotate(-90deg); 
 .landmark:hover { background:#323539; border-color:var(--accent); }
 .landmark:disabled { opacity:.5; }
 .landmark-dot { display:none; }
+
+.portrait-controls {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px;
+  padding:7px 10px; margin-bottom:8px; background:#1b1f23;
+  border:1px solid var(--line); border-radius:9px;
+}
+.portrait-controls .quality-control > span { display:inline; color:var(--muted); }
+.portrait-controls select { color:#f4f4f4; }
+.portrait-frames { display:flex; gap:4px; }
+.portrait-frames .tool-button { min-height:28px; padding:3px 7px; }
+.portrait-controls .portrait-eye { margin-left:auto; color:#ffbf8d; }
+.portrait-controls button:disabled { opacity:.45; cursor:default; }
+.subject-status { position:absolute; left:50%; top:12%; transform:translateX(-50%); padding:6px 12px;
+  color:white; background:#141719de; border-radius:6px; pointer-events:none; font-size:12px; }
+@media(max-width:820px) {
+  .portrait-controls { margin:0; padding:4px 6px; gap:6px; }
+  .portrait-controls .quality-control { gap:4px; }
+}

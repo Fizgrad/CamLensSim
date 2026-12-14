@@ -159,7 +159,7 @@ test('keeps the optical calculator usable without WebGL', async ({ page }) => {
       ...args: unknown[]
     ) {
       if (type === 'webgl2' || type === 'webgl' || type === 'experimental-webgl') return null;
-      return original.call(this, type as '2d', ...(args as []));
+      return Reflect.apply(original, this, [type, ...args]);
     } as typeof original;
   });
   await page.goto('/');

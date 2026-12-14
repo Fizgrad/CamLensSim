@@ -73,9 +73,17 @@ export function addPendantLamp(scene: THREE.Scene, anchor: Point, drop: number, 
   const model = createModeling(fixture);
   const metal = new THREE.MeshStandardMaterial({ color: '#4a4538', metalness: 0.75, roughness: 0.3 });
   const cable = new THREE.MeshStandardMaterial({ color: '#242322', roughness: 0.8 });
-  model.mesh(new THREE.CylinderGeometry(0.10, 0.10, 0.035, 32), metal, [0, -0.0175, 0]).name = 'ceiling-pendant-canopy';
+  // Revolve the radial section of the Sculta 0.4.6 prototype (metres):
+  // cyl(0.10, 0.035, segs=48) | bevel("bottom_rim",0.005,3) | cut(cyl(0.007,0.09))
+  // Small edge breaks keep the top and cable bore flat-shaded at the corners.
+  const canopy = [
+    [0.007, -0.017], [0.0075, -0.0175], [0.094989, -0.0175],
+    [0.097495, -0.016830], [0.099329, -0.015], [0.10, -0.0125],
+    [0.10, 0.017], [0.0995, 0.0175], [0.0075, 0.0175], [0.007, 0.017], [0.007, -0.017],
+  ];
+  model.mesh(new THREE.LatheGeometry(canopy.map(([r, y]) => new THREE.Vector2(r, y)), 48), metal, [0, -0.0175, 0]).name = 'ceiling-pendant-canopy';
   const cableLength = drop - 0.26;
-  model.mesh(new THREE.CylinderGeometry(0.007, 0.007, cableLength, 12), cable, [0, -cableLength / 2, 0]).name = 'ceiling-pendant-cable';
+  model.mesh(new THREE.CylinderGeometry(0.0068, 0.0068, cableLength, 12), cable, [0, -cableLength / 2, 0]).name = 'ceiling-pendant-cable';
   const { origin } = addLampHead(fixture, [0, -drop, 0], [0, -drop - 1, 0], 'ceiling-pendant');
   origin.add(fixture.position);
   const light = addFixedBeam(scene, origin.toArray() as Point, [anchor[0], 0.02, anchor[2]], intensity, 10, 1.2);

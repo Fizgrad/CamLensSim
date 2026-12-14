@@ -175,6 +175,7 @@ export class SimulatorRenderer {
     private readonly onStatus: (status: RendererStatus) => void,
     private readonly onTraceStatus: (message: string) => void = () => {},
     portraitActor?: THREE.Group,
+    robin?: THREE.Group,
   ) {
     this.camera.near = definition.cameraNear;
     this.camera.far = definition.cameraFar;
@@ -198,7 +199,7 @@ export class SimulatorRenderer {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.contextRestored);
     host.appendChild(this.renderer.domElement);
 
-    this.world = definition.create({ renderer: this.renderer, portraitActor });
+    this.world = definition.create({ renderer: this.renderer, portraitActor, robin });
     if (portraitActor) this.describePortrait(portraitActor);
     this.world.setQuality?.(this.quality);
     this.attachFisheyeProjection();

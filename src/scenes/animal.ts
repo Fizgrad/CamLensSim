@@ -21,7 +21,7 @@ export const animalScene: SceneDefinition = {
     { id: 'tail', label: '尾羽', position: { x: -0.073, y: 2.036, z: -0.070 } },
     { id: 'bokeh', label: '林间光隙', position: { x: -0.9, y: 2.4, z: -4.2 } },
   ],
-  create() {
+  create({ robin }) {
     const scene = new THREE.Scene();
     scene.fog = new THREE.Fog('#bdd5d5', 22, 50);
     const sky = applyAfternoonSky(scene, 'animal');
@@ -40,7 +40,7 @@ export const animalScene: SceneDefinition = {
     ]);
     // The crown of the perch meets the toe pads at world Y ≈ 1.988 m.
     const perchLift = 0.102;
-    const perchRadius = (t: number) => 0.022 * (1.25 - t * 0.55);
+    const perchRadius = (t: number) => (robin ? 0.029 : 0.022) * (1.25 - t * 0.55);
     const branch = new THREE.TubeGeometry(branchCurve, 80, 0.037, 14, false);
     const bp = branch.attributes.position;
     for (let i = 0; i < bp.count; i++) {
@@ -71,7 +71,7 @@ export const animalScene: SceneDefinition = {
       ellipsoid(lichen, [p.x, p.y + perchLift + perchRadius(t) - 0.001, p.z], [0.004 + rand() * 0.006, 0.002, 0.006], 12);
     }
 
-    scene.add(createRobin());
+    scene.add(robin ?? createRobin());
 
     // Layer understory behind the perch so the gaps reveal more woodland.
     const understory = new THREE.InstancedMesh(leafGeometry(), green, 5600);

@@ -22,6 +22,10 @@ vi.mock('./textures', async (importOriginal) => {
 import { PathTracingSceneGenerator } from 'three-gpu-pathtracer';
 import { createPathTracingScene } from '../renderer/pathTracingScene';
 import { SCENES } from './registry';
+import { existsSync, readFileSync } from 'node:fs';
+import { makeActor, setActorPose } from './portraitActors';
+import { perchedRobin } from './perchedRobin';
+import { characters, stances } from './portraitOptions';
 import { terrainHeight } from './outdoor';
 import { disposeScene } from './modeling';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
@@ -67,10 +71,121 @@ describe('photographic scene construction', () => {
     }, 20_000);
   }
 
+  it('offers both studio portraits and locally installed characters', () => {
+    expect(characters.slice(0, 2).map(c => c.id)).toEqual(['spring', 'academy']);
+    expect(characters.map(c => c.id)).toEqual(['spring', 'academy', 'miku', 'furina', 'jahoda', 'cartethyia', 'phoebe', 'phrolova', 'lynae', 'denia', 'chisa', 'summer', 'elysia', 'maid'].filter(id =>
+      characters.some(c => c.id === id)));
+    const world = SCENES.find(s => s.id === 'portrait')!.create({ renderer: {} as THREE.WebGLRenderer });
+    expect(world.scene.getObjectByName('outdoor-portrait-model')).toBeUndefined();
+    world.dispose();
+  });
+
+  for (const character of characters.slice(0, 2)) {
+    it(`${character.id}: keeps a visible iris in focus for every studio pose`, async () => {
+      const definition = SCENES.find(scene => scene.id === 'portrait')!;
+      const origin = new THREE.Vector3().copy(definition.defaultPose);
+      const focus = new THREE.Vector3().copy(definition.defaultFocusPoint);
+      vi.stubGlobal('ProgressEvent', Event);
+      const data = readFileSync('src/scenes/assets/spring.glb');
+      const download = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new Uint8Array(data)));
+      try {
+        const actor = await makeActor({ ...character, url: 'https://example.invalid/spring.glb' }, stances[0]);
+        for (const pose of [...stances.slice(0, 3), stances[0]]) {
+          setActorPose(actor, pose);
+          const eyes: THREE.Vector3[] = actor.userData.eyes;
+          expect(eyes[0].distanceTo(focus)).toBeLessThan(1e-6);
+          expect(eyes.some(eye => {
+            const hit = new THREE.Raycaster(origin, eye.clone().sub(origin).normalize()).intersectObject(actor)[0];
+            return hit?.object instanceof THREE.Mesh && hit.object.material.userData.surface === 'eye'
+              && hit.point.distanceTo(eye) < 0.005;
+          }), pose.id).toBe(true);
+        }
+        disposeScene(actor);
+      } finally {
+        download.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    });
+  }
+
+  for (const item of [...characters.slice(2), { id: 'robin' }]) {
+    const path = 'models/prepared/' + item.id + '/actor.bin';
+    it.skipIf(!existsSync(path))(`${item.id}: imported geometry meets the eye focus target`, async () => {
+      const bird = item.id === 'robin';
+      const scene = SCENES.find(s => s.id === (bird ? 'animal' : 'portrait'))!;
+      const focus = new THREE.Vector3().copy(scene.defaultFocusPoint);
+      const origin = new THREE.Vector3().copy(scene.defaultPose);
+      const download = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new Uint8Array(readFileSync(path))));
+      const textures = vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync').mockResolvedValue(new THREE.Texture());
+      try {
+        const actor = bird ? await perchedRobin(path, focus)
+          : await makeActor({ id: item.id, name: item.id, url: path }, stances[0]);
+        actor.updateMatrixWorld(true);
+        const ray = new THREE.Raycaster(origin, focus.clone().sub(origin).normalize());
+        const hits = ray.intersectObject(actor);
+        expect(hits[0].point.distanceTo(focus)).toBeLessThan(0.01);
+        if (!bird) expect((hits[0].object as THREE.Mesh<THREE.BufferGeometry, THREE.Material[]>)
+          .material[hits[0].face!.materialIndex].userData.surface).toBe('eye');
+        disposeScene(actor);
+      } finally {
+        download.mockRestore();
+        textures.mockRestore();
+      }
+    });
+  }
+
+  // Use the actual downloaded geometry when present. Node has no image decoder.
+  const mikuPath = 'models/prepared/miku.bin';
+  async function subject(id: string) {
+    if (id !== 'portrait') return undefined;
+    const data = readFileSync(mikuPath);
+    const download = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new Uint8Array(data)));
+    const textures = vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync').mockResolvedValue(new THREE.Texture());
+    try {
+      return await makeActor({ id: 'miku', name: '初音未来', url: mikuPath }, stances[0]);
+    } finally {
+      download.mockRestore();
+      textures.mockRestore();
+    }
+  }
+
+  it.skipIf(!existsSync(mikuPath))('preserves skin weights, surface response and eye focus across pose changes', async () => {
+    const actor = (await subject('portrait'))!;
+    const mesh = actor.getObjectByName('miku-dress') as THREE.SkinnedMesh<THREE.BufferGeometry, THREE.MeshPhysicalMaterial[]>;
+    expect(mesh.isSkinnedMesh).toBe(true);
+    expect(mesh.skeleton.bones.length).toBe(287);
+    const elbow = mesh.skeleton.getBoneByName('左ひじ')!;
+    const neutral = elbow.quaternion.clone();
+    const material = (kind: string) => mesh.material.find(m => m.userData.surface === kind)!;
+    expect(material('skin').roughnessMap).toBeInstanceOf(THREE.Texture);
+    expect(material('skin').normalMap).toBeInstanceOf(THREE.Texture);
+    expect(material('hair').roughness).toBeLessThan(material('cloth').roughness);
+    expect(material('metal').metalness).toBeGreaterThan(0.6);
+    expect(material('eye').clearcoat).toBeCloseTo(0.2);
+    expect(material('eye').clearcoatRoughness).toBeCloseTo(0.18);
+    expect(mesh.material.some(m => m.name.startsWith('eye_hi'))).toBe(false);
+    const ao = mesh.geometry.attributes.color;
+    expect(ao.array.some(v => v < 0.9)).toBe(true);
+    const scene = SCENES.find(s => s.id === 'portrait')!;
+    const origin = new THREE.Vector3().copy(scene.defaultPose);
+    const eye = new THREE.Vector3().copy(scene.defaultFocusPoint);
+    const ray = new THREE.Raycaster(origin, eye.clone().sub(origin).normalize());
+    for (const stance of [...stances.slice(1), stances[0]]) {
+      setActorPose(actor, stance);
+      expect(mesh.geometry.attributes.color).toBe(ao);
+      const hit = ray.intersectObject(actor)[0];
+      expect(mesh.material[hit.face!.materialIndex].userData.surface).toBe('eye');
+      expect(hit.point.distanceTo(eye)).toBeLessThan(0.005);
+      if (stance.id === 'tilt') expect(elbow.quaternion.angleTo(neutral)).toBeGreaterThan(0.2);
+    }
+    expect(elbow.quaternion.angleTo(neutral)).toBeLessThan(1e-6);
+    disposeScene(actor);
+  }, 20000);
+
   for (const id of ['portrait', 'animal']) {
-    it(`${id}: the initial focus ray reaches the model's actual eye`, () => {
+    it.skipIf(id === 'portrait' && !existsSync(mikuPath))(`${id}: the initial focus ray reaches the model's actual eye`, async () => {
       const definition = SCENES.find((scene) => scene.id === id)!;
-      const instance = definition.create({ renderer: {} as THREE.WebGLRenderer });
+      const instance = definition.create({ renderer: {} as THREE.WebGLRenderer, portraitActor: await subject(id) });
       instance.scene.updateMatrixWorld(true);
       const origin = new THREE.Vector3(definition.defaultPose.x, definition.defaultPose.y, definition.defaultPose.z);
       const focus = new THREE.Vector3(definition.defaultFocusPoint.x, definition.defaultFocusPoint.y, definition.defaultFocusPoint.z);
@@ -83,11 +198,19 @@ describe('photographic scene construction', () => {
   }
 
   for (const id of ['portrait', 'animal']) {
-    it(`${id}: the path-tracing BVH includes the real subject and its eye`, () => {
+    it.skipIf(id === 'portrait' && !existsSync(mikuPath))(`${id}: the path-tracing BVH includes the real subject and its eye`, async () => {
       const definition = SCENES.find(scene => scene.id === id)!;
-      const instance = definition.create({ renderer: {} as THREE.WebGLRenderer });
+      const instance = definition.create({ renderer: {} as THREE.WebGLRenderer, portraitActor: await subject(id) });
       const physical = createPathTracingScene(instance);
       physical.scene.updateMatrixWorld(true);
+      if (id === 'portrait') {
+        const panels = physical.scene.children.filter(child => child.name === 'miku-dress');
+        expect(panels).toHaveLength(43);
+        const skin = panels.find(p => p instanceof THREE.Mesh && p.material.userData.surface === 'skin') as THREE.Mesh;
+        expect(skin.material).toMatchObject({ vertexColors: false });
+        expect((skin.material as THREE.MeshStandardMaterial).normalMap).toBeInstanceOf(THREE.Texture);
+        expect(panels.every(panel => panel instanceof THREE.Mesh && !Array.isArray(panel.material))).toBe(true);
+      }
       const generator = new PathTracingSceneGenerator(physical.scene);
       const result = generator.generate();
       const pose = definition.defaultPose, focus = definition.defaultFocusPoint;

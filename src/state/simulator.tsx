@@ -34,7 +34,7 @@ type ParameterPatch = Partial<Omit<CameraParameters, 'pose' | 'focusPoint'>>;
 export type SimulatorAction =
   | { type: 'parameters'; patch: ParameterPatch }
   | { type: 'formatComparison'; enabled: boolean }
-  | { type: 'pose'; patch: Partial<CameraPose> }
+  | { type: 'pose'; patch: Partial<CameraPose>; focusPoint?: Vec3 }
   | { type: 'focusAtPoint'; point: Vec3 }
   | { type: 'focusDistance'; value: number }
   | { type: 'subjectDistance'; value: number }
@@ -213,7 +213,16 @@ export function simulatorReducer(state: SimulatorState, action: SimulatorAction)
       return { ...state, view: { ...state.view, ...action.patch } };
     case 'pose': {
       const pose = clampPose({ ...p.pose, ...action.patch }, limits);
-      return { ...state, parameters: settle({ ...p, pose }, p, limits) };
+      const next = { ...p, pose };
+      if (action.focusPoint) {
+        const focusPoint = sanitizePoint(action.focusPoint);
+        const distance = requestedFocusForPoint(next, focusPoint);
+        if (distance !== null && distance > 0) {
+          next.focusPoint = focusPoint;
+          next.focusDistanceM = distance;
+        }
+      }
+      return { ...state, parameters: settle(next, p, limits) };
     }
     case 'subjectDistance': {
       const pose = withSubjectDistance(p.pose, action.value, limits);

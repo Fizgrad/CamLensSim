@@ -106,6 +106,7 @@ test.describe('physical lighting integration', () => {
       await page.getByLabel('渲染模式').selectOption('pathtraced');
       await expect(host).toHaveAttribute('data-render-mode', 'pathtraced', { timeout: 90_000 });
       await expect.poll(async () => Number(await host.getAttribute('data-path-samples')), { timeout: 120_000 }).toBeGreaterThanOrEqual(8);
+      await expect(page.getByLabel('选择场景')).toHaveValue(id);
       await expect(host).toHaveAttribute('data-path-denoised', 'true');
       await expect(host).toHaveAttribute('data-fixed-light-beam', 'true');
       await page.getByTestId('image-frame').screenshot({ path: `test-results/${test.info().project.name}-${id}-fixtures-pathtraced.png` });

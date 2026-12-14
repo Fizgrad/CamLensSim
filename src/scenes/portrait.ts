@@ -115,11 +115,11 @@ export const portraitScene: SceneDefinition = {
     sun.target.position.set(eyePoint.x, .95, eyePoint.z);
     positionAfternoonSun(sun, 10, sky.sunDirection);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.mapSize.set(4096, 4096);
     Object.assign(sun.shadow.camera, { left: -1.4, right: 1.4, top: 1.4, bottom: -1.4, near: 0.5, far: 30 });
     sun.shadow.camera.updateProjectionMatrix();
-    sun.shadow.bias = -0.000035;
-    sun.shadow.normalBias = 0.0009;
+    sun.shadow.bias = -0.000065;
+    sun.shadow.normalBias = 0.0016;
     sun.shadow.radius = 1.5;
     scene.add(sun, sun.target);
     const solarModel = addVisibleSun(scene, sun, 48);

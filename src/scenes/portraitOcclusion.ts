@@ -1,3 +1,4 @@
+import { complexion } from './portraitMaterials';
 import { visibility, type Buffers } from './portraitVisibility';
 import * as T from 'three';
 import { StaticGeometryGenerator } from 'three-mesh-bvh';
@@ -66,6 +67,9 @@ export function shadePortrait(root: T.Group) {
     first += n;
     if (g !== source) g.dispose();
     if (!originals.has(source)) {
+      if (mesh instanceof T.SkinnedMesh && root.userData.character !== 'miku') {
+        complexion(mesh, positions, root.userData.eyes ?? []);
+      }
       const base = source.getAttribute('color') as T.BufferAttribute | undefined;
       originals.set(source, base ?? null);
       const colors = new Float32Array(n * 3).fill(1);

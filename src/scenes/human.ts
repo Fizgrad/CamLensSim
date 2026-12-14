@@ -1,3 +1,4 @@
+import { skinResponse } from './portraitMaterials';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { createModeling, type Point } from './modeling';
@@ -202,7 +203,7 @@ export const headRotation = new THREE.Euler(-0.045, 0.24, 0.145);
 
 export function createPortraitModel() {
   const actor = new THREE.Group();
-  actor.name = 'outdoor-portrait-model';
+  actor.name = 'academy-model';
 
   // ---------------------------------------------------------------- skin ---
   const pores = createSurface({ size: 256, normalStrength: 0.3,
@@ -214,6 +215,8 @@ export function createPortraitModel() {
   const faceSkin = skin.clone();
   faceSkin.color.set('#ffffff');
   faceSkin.vertexColors = true;
+  skinResponse(skin);
+  skinResponse(faceSkin);
   const browMaterial = new THREE.MeshStandardMaterial({ color: '#492f29', roughness: 0.6 });
   const sclera = new THREE.MeshPhysicalMaterial({ color: '#c8b8ad', roughness: 0.32, clearcoat: 0.25 });
   const limbalRing = new THREE.MeshPhysicalMaterial({ color: '#1e1410', roughness: 0.25, clearcoat: 0.8 });
@@ -268,6 +271,7 @@ export function createPortraitModel() {
   const sole = new THREE.MeshStandardMaterial({ color: '#171210', roughness: 0.75 });
 
   // ---------------------------------------------------------------- torso ---
+  for (const material of [iris, pupil, eyeSpark, eyeSparkSoft]) material.userData.surface = 'eye';
   const torso = new THREE.Group();
   torso.rotation.y = -0.06;
   actor.add(torso);

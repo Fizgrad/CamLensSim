@@ -1,0 +1,150 @@
+import * as T from 'three';
+
+const profiles = {
+  // Base roughness, metalness, relief, clear coat. The maps modulate these values.
+  skin: [0.56, 0, 0.075, 0.025],
+  hair: [0.41, 0, 0.135, 0.07],
+  cloth: [0.88, 0, 0.19, 0],
+  leather: [0.43, 0, 0.11, 0.13],
+  metal: [0.29, 0.82, 0.035, 0.09],
+  gem: [0.19, 0.23, 0, 0.6],
+  eye: [0.22, 0, 0, 0.75],
+  glass: [0.17, 0, 0, 0.85],
+} as const;
+export type Surface = keyof typeof profiles;
+
+function detail(kind: Surface) {
+  const size = 128, n = size * size;
+  const height = new Float32Array(n);
+  const normal = new Uint8Array(4 * n), rough = new Uint8Array(4 * n);
+  let seed = 5834;
+  const random = () => ((seed = Math.imul(seed, 1664525) + 1013904223 | 0) >>> 0) / 4294967296;
+  for (let i = 0; i < n; i++) {
+    const x = i % size, y = i >> 7;
+    const weave = Math.cos(x * Math.PI / 2) * Math.sin(y * Math.PI / 2);
+    const fibre = Math.sin(x * Math.PI * 0.5 + Math.sin(y * Math.PI / 64));
+    height[i] = kind === 'cloth' ? 0.6 * weave + random() * 0.4 :
+      kind === 'hair' ? 0.45 * fibre + random() * 0.2 : random() ** 3;
+    const r = Math.round(255 * (0.86 + 0.08 * height[i] + random() * 0.06));
+    rough.set([r, r, r, 255], 4 * i);
+  }
+  for (let i = 0; i < n; i++) {
+    const dx = height[i] - height[(i & ~127) + ((i + 1) % size)];
+    const dy = height[i] - height[(i + size) % n];
+    const scale = 127 / Math.hypot(dx, dy, 1);
+    normal.set([128 + dx * scale, 128 + dy * scale, 128 + scale, 255], i * 4);
+  }
+  function tile(bytes: Uint8Array) {
+    const map = new T.DataTexture(bytes, size, size);
+    map.wrapS = map.wrapT = T.RepeatWrapping;
+    map.repeat.setScalar(kind === 'skin' ? 10 : 7);
+    map.generateMipmaps = true;
+    map.minFilter = T.LinearMipmapLinearFilter;
+    map.magFilter = T.LinearFilter;
+    map.needsUpdate = true;
+    return map;
+  }
+  return { normalMap: tile(normal), roughnessMap: tile(rough) };
+}
+
+// Share maps within an actor. disposeScene owns them for that actor's lifetime.
+export function portraitMaterials() {
+  const tiles = new Map<Surface, ReturnType<typeof detail>>();
+  return (kind: Surface, map: T.Texture | null, opacity = 1) => {
+    const [roughness, metalness, relief, clearcoat] = profiles[kind];
+    if (relief && !tiles.has(kind)) tiles.set(kind, detail(kind));
+    const material = new T.MeshPhysicalMaterial({
+      ...tiles.get(kind), map, roughness, metalness, clearcoat,
+      normalScale: new T.Vector2(relief, relief), side: T.DoubleSide,
+      clearcoatRoughness: kind === 'eye' ? 0.085 : 0.24,
+      anisotropy: kind === 'hair' ? 0.45 : 0,
+      anisotropyRotation: Math.PI / 2,
+      sheen: kind === 'cloth' ? 0.19 : 0,
+      sheenColor: 0xe2d9db, sheenRoughness: 0.82,
+      opacity, transparent: opacity < 0.99, alphaTest: 0.12,
+    });
+    material.name = kind;
+    material.userData.surface = kind;
+    return material;
+  };
+}
+
+// Gilded trim and fabric share UV islands on the two supplied costume atlases.
+// Use a soft gold mask only on those costume maps, never on skin or hair.
+export function costumeTrim(material: T.MeshPhysicalMaterial) {
+  const atlas = material.map;
+  if (!atlas?.image || typeof document === 'undefined') return;
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.drawImage(atlas.image as CanvasImageSource, 0, 0, size, size);
+  const pixels = ctx.getImageData(0, 0, size, size).data;
+  const packed = new Uint8Array(pixels.length);
+  const noise = material.roughnessMap!.image.data as Uint8Array;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
+    const gold = T.MathUtils.smoothstep(r-b, 20, 69) * T.MathUtils.smoothstep(g-b, 6, 30)
+      * T.MathUtils.smoothstep(r, 116, 210) * (1 - T.MathUtils.smoothstep(r-g, 48, 75));
+    packed[i+1] = noise[i % noise.length] * (1 - 0.62 * gold);
+    packed[i+2] = 210 * gold;
+    packed[i+3] = 255;
+  }
+  const mask = new T.DataTexture(packed, size, size);
+  mask.flipY = atlas.flipY;
+  mask.wrapS = atlas.wrapS;
+  mask.wrapT = atlas.wrapT;
+  mask.generateMipmaps = true;
+  mask.minFilter = T.LinearMipmapLinearFilter;
+  mask.magFilter = T.LinearFilter;
+  mask.needsUpdate = true;
+  material.metalness = 1;
+  material.metalnessMap = material.roughnessMap = mask;
+}
+
+// Thin, open FBX surfaces have no reliable optical thickness. Transmission
+// would refract the background through them and incur a second render pass.
+// Keep skin opaque and use broad, warm grazing scatter on both render paths.
+export function skinResponse(material: T.MeshPhysicalMaterial) {
+  material.userData.surface = 'skin';
+  material.sheen = .22;
+  material.sheenColor.setHex(0xe8846c);
+  material.sheenRoughness = .81;
+  material.specularIntensity = .68;
+  material.color.multiplyScalar(.88);
+}
+
+// Bake a subtle blood-colour variation into the authored (pre-AO) diffuse
+// colour. Coordinates follow the eye line and scale with interpupillary distance.
+// The PMX and studio subjects already have painted complexion variation.
+export function complexion(mesh: T.Mesh, world: T.BufferAttribute, eyes: T.Vector3[]) {
+  if (eyes.length !== 2 || mesh.geometry.hasAttribute('color')) return;
+  const across = eyes[1].clone().sub(eyes[0]);
+  const width = across.length();
+  if (width < .01) return;
+  across.normalize();
+  const forward = across.clone().cross(new T.Vector3(0, 1, 0)).normalize();
+  const down = across.clone().cross(forward);
+  const center = eyes[0].clone().lerp(eyes[1], .5);
+  const p = new T.Vector3();
+  const g = mesh.geometry, materials = [mesh.material].flat();
+  const groups = g.groups.length ? g.groups : [{ start: 0, count: g.index?.count ?? world.count, materialIndex: 0 }];
+  let tint: T.BufferAttribute | undefined;
+  for (const group of groups) {
+    if (materials[group.materialIndex ?? 0]?.userData.surface !== 'skin') continue;
+    for (let j = group.start; j < group.start + group.count; j++) {
+      const i = g.index?.getX(j) ?? j;
+      p.fromBufferAttribute(world, i).sub(center).divideScalar(width);
+      const y = p.dot(down), x = Math.abs(p.dot(across));
+      if (y < -.65 || y > 1.55 || x > 1.4 || p.dot(forward) < -.7) continue;
+      const cheek = Math.exp(-(((x-.57)/.34)**2 + ((y-.34)/.25)**2));
+      const nose = Math.exp(-((x/.17)**2 + ((y-.33)/.28)**2));
+      const jaw = Math.exp(-(((y-.98)/.29)**2 + (x/.88)**2));
+      const flush = cheek + .58*nose;
+      tint ??= new T.BufferAttribute(new Float32Array(world.count * 3).fill(1), 3);
+      tint.setXYZ(i, 1 + .046*flush - .042*jaw, 1 - .16*flush - .08*jaw, 1 - .116*flush - .094*jaw);
+    }
+  }
+  if (tint) g.setAttribute('color', tint);
+}

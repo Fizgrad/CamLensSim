@@ -1,3 +1,4 @@
+import { skinResponse } from './portraitMaterials';
 import { buildPortrait } from './buildPortrait';
 import * as T from 'three';
 import type { Character, Stance } from './portraitOptions';
@@ -22,9 +23,21 @@ export async function studioPortrait(character: Character) {
   fabric.magFilter = T.LinearFilter;
   fabric.minFilter = T.LinearMipmapLinearFilter;
   fabric.generateMipmaps = fabric.needsUpdate = true;
+  const skin = new Map<T.MeshStandardMaterial, T.MeshPhysicalMaterial>();
   scene.traverse(o => {
     if (o instanceof T.Mesh) {
       o.castShadow = o.receiveShadow = true;
+      if (['Complexion', 'Warm ivory'].includes(o.material.name)) {
+        const source = o.material;
+        if (!skin.has(source)) {
+          const { color, roughness, metalness, side, vertexColors, map, name } = source;
+          const physical = new T.MeshPhysicalMaterial({ color, roughness, metalness, side, vertexColors, map, name });
+          skinResponse(physical);
+          skin.set(source, physical);
+          source.dispose();
+        }
+        o.material = skin.get(source)!;
+      }
       if (o.geometry.hasAttribute('uv')) {
         o.material.bumpMap = fabric;
         o.material.bumpScale = .00038;

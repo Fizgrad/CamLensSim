@@ -5,14 +5,12 @@ import * as THREE from 'three';
 import { DEFAULT_POSE_LIMITS } from '../domain/camera';
 import type { SceneDefinition } from './types';
 import { createModeling, disposeScene, type Point } from './modeling';
-import { createPortraitModel, headRotation } from './human';
 import { barkMaterial, branchGeometry, cherryTree, blossomGeometry, foliageMaterial, leafSpray, meadow } from './botanical';
 import { makeBroadleafTree, seededRandom } from './helpers';
 import { createSurface, fbm2D } from './textures';
 
-const eye = new THREE.Vector3(-0.0305, 0.019, 0.0685)
-  .applyEuler(headRotation).add(new THREE.Vector3(0, 1.556, 0.014));
-const eyePoint = { x: eye.x, y: eye.y, z: eye.z };
+// Shared world-space focus target for all imported characters, in metres.
+const eyePoint = { x: -0.00689, y: 1.57552, z: 0.08424 };
 
 export const portraitScene: SceneDefinition = {
   id: 'portrait', name: '室外人像', subtitle: 'SPRING PORTRAIT · CLEAR AFTERNOON 16:00',
@@ -22,18 +20,16 @@ export const portraitScene: SceneDefinition = {
   defaultFocusPoint: eyePoint,
   landmarks: [
     { id: 'eyes', label: '人物 · 眼睛', position: eyePoint },
-    { id: 'shoulder', label: '近景 · 衣袖', position: { x: -0.036, y: 1.34, z: 0.146 } },
     { id: 'blossom', label: '樱花枝', position: { x: -0.6, y: 1.92, z: -0.7 } },
     { id: 'path', label: '远景 · 林荫步道', position: { x: 0.9, y: 0.06, z: -7.5 } },
   ],
-  create() {
+  create({ portraitActor }) {
     const scene = new THREE.Scene();
     scene.fog = new THREE.Fog('#c5d9dc', 24, 60);
     const sky = applyAfternoonSky(scene, 'portrait');
 
     const { mesh } = createModeling(scene);
-    const { actor } = createPortraitModel();
-    scene.add(actor);
+    if (portraitActor) scene.add(portraitActor);
     const bark = barkMaterial(145);
     const green = foliageMaterial();
     // The canopy sits behind and above the subject, leaving the eye ray unobstructed.
@@ -111,8 +107,8 @@ export const portraitScene: SceneDefinition = {
     }
     petals.receiveShadow = true;
     scene.add(petals);
-    scene.add(new THREE.HemisphereLight('#e5eef2', '#636c46', 0.9));
-    const sun = new THREE.DirectionalLight('#fff0df', 2.7);
+    scene.add(new THREE.HemisphereLight('#e5eef2', '#636c46', 1.02));
+    const sun = new THREE.DirectionalLight('#fff0df', 1.98);
     sun.name = 'portrait-sunlight';
     sun.position.set(-3.2, 5.5, -2);
     sun.target.position.set(0, 1.3, 0);

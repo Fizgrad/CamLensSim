@@ -73,7 +73,13 @@ def classify(path, key, triangles, xyz, uv):
                     & (abs(green-blue) < 20) & (blue > 150)).mean()
         if (upper or leg) and fraction > .48:
             exposed = True
-        skin[faces] = exposed
+        # Chisa has continuous geometry from thigh to shoe. Sampling that
+        # island as a whole averages the knee sock into the exposed thigh.
+        if key == ('chisa', 4) and faces[0] in (16759, 18999):
+            y = xyz[triangles[faces], 1].mean(1)
+            skin[faces] = (y > -1.15) | ((y > -1.2) & (red > 168) & (red-green > 10))
+        else:
+            skin[faces] = exposed
     if key in body_runs:
         # Within the mixed top atlases keep other high-confidence skin islands.
         if key in [('maid', 1), ('phoebe', 5), ('elysia', 3)]:
@@ -102,7 +108,7 @@ def prepare(name):
             assert group['kind'] == 'cloth'
             spans = classify(path / group['map'], (name, i), indices[start:start+count], xyz, uv)
             reason = 'body/limb bounds + UV colour, luminance spread and coverage'
-            if (name, i) in body_runs:
+            if (name, i) in body_runs or (name, i) == ('chisa', 4):
                 reason += ' + reviewed islands'
             result[i] = dict(start=start, count=count, map=group['map'], skin=spans)
         if '--json' not in sys.argv:

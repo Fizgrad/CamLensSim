@@ -5,7 +5,7 @@ import * as T from 'three';
 import { deinterleaveGeometry } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { asset, type Character, type Stance } from './portraitOptions';
 import { portraitScene } from './portrait';
-import { costumeTrim, portraitMaterials, type Surface } from './portraitMaterials';
+import { costumeTrim, portraitMaterials, skinResponse, type Surface } from './portraitMaterials';
 import { bindDress, bindHead, poseRig, type Joint } from './portraitRig';
 import { shadePortrait } from './portraitOcclusion';
 
@@ -224,7 +224,12 @@ export async function makeActor(character: Character, stance: Stance) {
   actor.userData.character = character.id;
   actor.traverse(o => {
     if (o instanceof T.Bone) rest.set(o, o.quaternion.clone());
-    if (o instanceof T.Mesh) o.castShadow = o.receiveShadow = true;
+    if (o instanceof T.Mesh) {
+      o.castShadow = o.receiveShadow = true;
+      for (const material of [o.material].flat()) {
+        if (material.userData.surface === 'skin') skinResponse(material);
+      }
+    }
   });
   return setActorPose(actor, stance);
 }
@@ -252,8 +257,8 @@ export function setActorPose(actor: T.Group, stance: Stance) {
   actor.scale.setScalar(scale);
   actor.position.set(target.x - eye.x * scale, -floor * scale, target.z - eye.z * scale);
   actor.userData.stance = stance.id;
-  shadePortrait(actor);
   actor.userData.eyes = eyes.map(point => actor.localToWorld(point));
+  shadePortrait(actor);
   // Project the near shoulder onto the visible sleeve/skin for depth shortcuts.
   const right = stance.body > 0;
   const joint = actor.getObjectByName(right ? '右腕' : '左腕') ??

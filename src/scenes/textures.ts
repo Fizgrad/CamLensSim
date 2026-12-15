@@ -67,7 +67,10 @@ function makeTexture(canvas: HTMLCanvasElement | OffscreenCanvas, repeat: [numbe
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.repeat.set(repeat[0], repeat[1]);
-  texture.anisotropy = 4;
+  texture.generateMipmaps = true;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.anisotropy = 8;
   return texture;
 }
 
@@ -97,7 +100,10 @@ function normalTexture(height: Float32Array, size: number, strength: number) {
   texture.colorSpace = THREE.NoColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.anisotropy = 4;
+  texture.generateMipmaps = true;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.anisotropy = 8;
   texture.needsUpdate = true;
   return texture;
 }
@@ -115,7 +121,10 @@ function dataTexture(values: Float32Array, size: number) {
   texture.colorSpace = THREE.NoColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  texture.anisotropy = 4;
+  texture.generateMipmaps = true;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.anisotropy = 8;
   texture.needsUpdate = true;
   return texture;
 }
@@ -193,11 +202,11 @@ export function createPlasterSurface(): SurfaceTextures {
 }
 
 /** Oiled walnut with directional grain and pores. */
-export function createWoodSurface(): SurfaceTextures {
+export function createWoodSurface(detail = 1): SurfaceTextures {
   return createSurface({
-    size: 512,
+    size: 512 * detail,
     repeat: [1, 1],
-    normalStrength: 0.75,
+    normalStrength: 0.75 * detail,
     height: (u, v) => {
       const warp = fbm2D(u, v, 2, 5, 101, 4);
       const wobble = fbm2D(u, v, 7, 3, 133, 2);
@@ -231,11 +240,11 @@ export function createWoodSurface(): SurfaceTextures {
 }
 
 /** Slubby linen with a woven normal map. */
-export function createLinenSurface(): SurfaceTextures {
+export function createLinenSurface(detail = 1): SurfaceTextures {
   return createSurface({
-    size: 256,
+    size: 256 * detail,
     repeat: [3, 3],
-    normalStrength: 0.6,
+    normalStrength: 0.6 * detail,
     height: (u, v) => {
       const warp = Math.sin(u * Math.PI * 2 * 44) * 0.5 + 0.5;
       const weft = Math.sin(v * Math.PI * 2 * 44) * 0.5 + 0.5;
@@ -252,11 +261,11 @@ export function createLinenSurface(): SurfaceTextures {
 }
 
 /** Satin glazed stoneware with speckles and a slight throwing texture. */
-export function createStonewareSurface(seed = 301, base: [number, number, number] = [0.55, 0.3, 0.18]): SurfaceTextures {
+export function createStonewareSurface(seed = 301, base: [number, number, number] = [0.55, 0.3, 0.18], detail = 1): SurfaceTextures {
   return createSurface({
-    size: 256,
+    size: 256 * detail,
     repeat: [2, 1],
-    normalStrength: 1.0,
+    normalStrength: 1.0 * detail,
     height: (u, v) => {
       const throwMarks = Math.sin(v * Math.PI * 2 * 22 + fbm2D(u, v, 4, 16, seed, 2) * 5) * 0.5 + 0.5;
       return throwMarks * 0.22 + fbm2D(u, v, 14, 14, seed + 7, 3) * 0.78;

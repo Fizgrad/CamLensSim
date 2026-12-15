@@ -32,6 +32,7 @@ export function createSunlightMaterial(volume: SunlightVolume) {
       uniform vec3 sunDirection, sunColor;
       uniform vec2 shadowTexel, sensorSize;
       uniform float nearPlane, farPlane, maxDistance, density, groundHeight, heightFalloff, focalMm;
+      uniform vec4 sensorRect;
       uniform bool fisheye;
       uniform int steps;
       uniform bool beamEnabled;
@@ -105,7 +106,7 @@ export function createSunlightMaterial(volume: SunlightVolume) {
         vec4 projected = inverseProjection * vec4(ndc, 1.0, 1.0);
         vec3 viewRay = normalize(projected.xyz / projected.w);
         if (fisheye) {
-          vec2 mm = ndc * sensorSize * 0.5;
+          vec2 mm = ((vUv*sensorRect.xy+sensorRect.zw)*2.0-1.0) * sensorSize * 0.5;
           float r = length(mm);
           float theta = 2.0 * asin(min(r / (2.0 * focalMm), 1.0));
           viewRay = vec3(mm / max(r, 0.00001) * sin(theta), -cos(theta));
@@ -172,6 +173,9 @@ export const sunlightComposite = /* glsl */ `
   }
   vec3 litColor(vec2 uv) {
     vec3 base = texture2D(tColor, uv).rgb;
+    // Degenerate tangent frames in imported geometry can produce an invalid
+    // specular sample. Never propagate it through a whole lens blur disk.
+    if (any(isnan(base)) || any(isinf(base))) base = vec3(0.04);
     if (!sunlightEnabled) return base;
     float centerDepth = sunlightDepth(uv);
     vec2 pixel = uv * sunlightSize - 0.5;

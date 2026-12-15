@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 
 /** Planar scene reflection, gently distorted by static capillary ripples. */
-export function createLake() {
+export function createLake(print = false) {
   const shader = {
     name: 'AlpineLakeReflection',
     uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null } },
@@ -20,6 +20,7 @@ export function createLake() {
     `,
     fragmentShader: /* glsl */`
       uniform sampler2D tDiffuse;
+      uniform vec2 cropScale;
       uniform vec3 color;
       varying vec4 vReflectionUv;
       varying vec3 vWorldPosition;
@@ -29,7 +30,7 @@ export function createLake() {
           * sin(vWorldPosition.z * 12.1 + vWorldPosition.x * 0.9);
         float wave2 = sin(vWorldPosition.z * 18.4 - vWorldPosition.x * 5.1) * 0.5;
         float wave = wave1 + wave2;
-        uv.xy += vec2(wave * 0.00072, sin(vWorldPosition.z * 8.0 + vWorldPosition.x * 2.5) * 0.00065 + wave * 0.0018) * uv.w;
+        uv.xy += vec2(wave * 0.00072, sin(vWorldPosition.z * 8.0 + vWorldPosition.x * 2.5) * 0.00065 + wave * 0.0018) * uv.w / cropScale;
         vec3 reflection = texture2DProj(tDiffuse, uv).rgb;
         float grazing = 1.0 - clamp(normalize(cameraPosition - vWorldPosition).y, 0.0, 1.0);
         float fresnel = 0.18 + 0.51 * pow(grazing, 4.0);
@@ -44,6 +45,14 @@ export function createLake() {
   const lake = new Reflector(new THREE.CircleGeometry(1, 160), {
     color: '#a9c5ca', textureWidth: 1024, textureHeight: 512, clipBias: 0.002, multisample: 0, shader,
   });
+  const scale = new THREE.Vector2(1,1);
+  (lake.material as THREE.ShaderMaterial).uniforms.cropScale = {value:scale};
+  const reflect = lake.onBeforeRender;
+  lake.onBeforeRender = function (...args) {
+    const crop = args[2].userData.printScale;
+    if (crop) scale.fromArray(crop);
+    reflect.apply(this,args);
+  };
   lake.name = 'alpine-lake-reflection';
   lake.rotation.x = -Math.PI / 2;
   lake.position.set(3, -0.8, -46);
@@ -51,7 +60,7 @@ export function createLake() {
   const target = lake.getRenderTarget();
   return { lake, target,
     setQuality(quality: RenderQuality) {
-      const scale = RENDER_QUALITY[quality].resolutionScale;
+      const scale = RENDER_QUALITY[quality].resolutionScale * (print ? 2 : 1);
       const width = Math.round(1024 * scale), height = Math.round(512 * scale);
       if (target.width !== width || target.height !== height) target.setSize(width, height);
     },

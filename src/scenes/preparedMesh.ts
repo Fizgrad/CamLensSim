@@ -5,7 +5,7 @@ import { asset } from './portraitOptions';
 import reviewed from './portraitSurfaces.json';
 import type { Surface } from './portraitMaterials';
 
-interface Part { kind: Surface; map: string; start: number; count: number; opaque?: boolean }
+interface Part { kind: Surface; map: string; start: number; count: number; opaque?: boolean; feathers?: boolean }
 
 interface Review { start: number; count: number; map: string; skin: number[] }
 const surfaces: Record<string, Record<number, Review>> = reviewed;
@@ -87,6 +87,13 @@ export async function preparedMesh(id: string, url: string) {
       geo.setAttribute(key, new T.BufferAttribute(new Float32Array(data, offset + vertices * start * 4, vertices * size), size));
     }
   }
+  if (id === 'robin' && groups.some(group => group.feathers)) {
+    const packed = new Float32Array(data, offset + vertices * 32, vertices);
+    const colors = new Float32Array(vertices * 3);
+    const tint = new T.Color();
+    for (let i = 0; i < vertices; i++) tint.setHex(packed[i]).toArray(colors, i * 3);
+    geo.setAttribute('color', new T.BufferAttribute(colors, 3));
+  }
   geo.setIndex(new T.BufferAttribute(new Uint32Array(data, offset + vertices * (bones ? 56 : 36)), 1));
   const maps = new Map<string, T.Texture>();
   await Promise.all([...new Set(groups.map(g => g.map))].map(async name => {
@@ -99,9 +106,9 @@ export async function preparedMesh(id: string, url: string) {
     maps.set(name, map);
   }));
   const surfaces = splitSurfaces(id, groups, geo.index!.array as Uint32Array);
-  const parts = surfaces.flatMap(part => separateNeck(id, geo, part)).map(({ start, count, kind, map, opaque }, index) => {
+  const parts = surfaces.flatMap(part => separateNeck(id, geo, part)).map(({ start, count, kind, map, opaque, feathers }, index) => {
     geo.addGroup(start, count, index);
-    return { kind, map: maps.get(map)!, opaque };
+    return { kind, map: maps.get(map)!, opaque, feathers };
   });
   return { geo, parts, bones };
 }

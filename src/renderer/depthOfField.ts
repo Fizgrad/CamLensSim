@@ -1,3 +1,4 @@
+import { pupilGLSL } from './pupil';
 import { sensorNoiseShader } from './sensorNoiseShader';
 import { sunlightComposite } from './sunlight';
 
@@ -34,14 +35,24 @@ const fullscreenVertex = /* glsl */ `
 
 /** Signed sensor CoC diameter from the shared thin-lens plane coefficients. */
 const cocFunction = /* glsl */ `
+  uniform vec4 sensorRect;
+  vec2 sensorUV(vec2 uv) {
+    return sensorRect.x > 0.0 ? uv * sensorRect.xy + sensorRect.zw : uv;
+  }
   float signedCocDiameterMm(float depth, vec2 ndc) {
     // z/s - y*sin(alpha)/f = 1. Shift changes the sampled ray, not the focus plane.
     float inverseObjectM = depth == 1e20 ? 0.0 : 1.0 / max(depth, 0.001);
     float raySlopeY = (ndc.y + shiftY) * tan(vFovRad * 0.5);
     float geometric = (focalMm / aperture) * (imageDistanceMm / 1000.0)
       * (inverseFocusM - inverseObjectM - focusGradientPerM * raySlopeY);
+    // Artistic foreground softness acts only on geometric defocus. Express
+    // it in sensor units so diffraction and the focus plane stay unchanged.
+    geometric *= 1.0 + .75 * smoothstep(.003, .014, -geometric / sensorWidthMm);
     float signCoc = geometric < 0.0 ? -1.0 : 1.0;
     return signCoc * sqrt(geometric * geometric + diffractionMm * diffractionMm);
+  }
+  float displayRadius(float depth, vec2 ndc) {
+    return .5 * signedCocDiameterMm(depth, ndc) * fullWidthPx / sensorWidthMm;
   }
 `;
 
@@ -49,6 +60,8 @@ export const downsampleShader = {
   vertexShader: fullscreenVertex,
   fragmentShader: /* glsl */ `
     uniform sampler2D tColor;
+    uniform sampler2D blurRadii;
+    uniform bool splitHighlights;
     ${sunlightComposite}
     uniform sampler2D tDepth;
     uniform float nearPlane, farPlane;
@@ -71,7 +84,24 @@ export const downsampleShader = {
         sum += litColor(vUv + offsets[i]) * weight;
         weights += weight;
       }
-      gl_FragColor = vec4(sum / max(weights, 1.0), 1.0);
+      vec3 color = sum / max(weights,1.0);
+      float peak = max(color.r,max(color.g,color.b));
+      float split = 0.0;
+      if (splitHighlights && peak>1.5) {
+        float radius = abs(texture2D(blurRadii,vUv).r);
+        // Exclude large luminous surfaces. Only isolated high-contrast
+        // details warrant a separate scatter draw.
+        vec2 stepUV = texel*min(radius*.65,24.0);
+        vec3 around = .25*(texture2D(tColor,vUv+vec2(stepUV.x,0)).rgb+
+          texture2D(tColor,vUv-vec2(stepUV.x,0)).rgb+
+          texture2D(tColor,vUv+vec2(0,stepUV.y)).rgb+
+          texture2D(tColor,vUv-vec2(0,stepUV.y)).rgb);
+        float surround = max(around.r,max(around.g,around.b));
+        float isolated = smoothstep(.12,.6,1.0-surround/peak);
+        split = smoothstep(3.0,8.0,radius)*smoothstep(1.5,3.0,peak)*isolated*(1.0-1.0/peak);
+      }
+      float retained = max(1.0-split,1.0/65504.0);
+      gl_FragColor = vec4(color*retained,(1.0-retained)/retained);
     }
   `,
 };
@@ -110,9 +140,8 @@ export const cocShader = {
       float d2 = linearDepth(texture2D(tDepth, vUv + vec2(-o.x, o.y)).r);
       float d3 = linearDepth(texture2D(tDepth, vUv + vec2(o.x, o.y)).r);
       float depth = min(min(d0, d1), min(d2, d3));
-      vec2 ndc = vUv * 2.0 - 1.0;
-      float diameter = signedCocDiameterMm(depth, ndc);
-      float signedRadius = 0.5 * diameter * fullWidthPx / sensorWidthMm;
+      vec2 ndc = sensorUV(vUv) * 2.0 - 1.0;
+      float signedRadius = displayRadius(depth, ndc);
       gl_FragColor = vec4(clamp(signedRadius, -65504.0, 65504.0), min(depth, farPlane), 0.0, 1.0);
     }
   `,
@@ -120,6 +149,7 @@ export const cocShader = {
 
 /** Shared aperture support and area, in half-resolution pixels. */
 const apertureFunctions = /* glsl */ `
+    ${pupilGLSL}
     const float TWO_PI = 6.28318530718;
     /** 1 inside the aperture polygon / annulus, 0 outside. */
     float apertureMask(vec2 direction, float distancePx, float radiusPx, float sides, float ring) {
@@ -130,12 +160,8 @@ const apertureFunctions = /* glsl */ `
         float outer = 1.0 - smoothstep(0.9, 1.0, rn);
         return inner * outer;
       }
-      if (sides < 3.0) return 1.0;
-      float sector = TWO_PI / sides;
-      float angle = atan(-direction.y, -direction.x);
-      float local = mod(angle + sector * 0.5, sector) - sector * 0.5;
-      float limit = radiusPx * cos(sector * 0.5) / max(cos(local), 0.08);
-      return 1.0 - smoothstep(limit - 0.75, limit + 0.75, distancePx);
+      float limit = radiusPx * irisRadius(-direction,sides);
+      return 1.0 - smoothstep(limit - 0.65, limit + 0.65, distancePx);
     }
 
 
@@ -143,7 +169,7 @@ const apertureFunctions = /* glsl */ `
       // Approximate area of the smoothly feathered annulus, inner radius ~0.34.
       if (ring > 0.5) return 0.95 * 0.95 - 0.34 * 0.34;
       if (sides < 3.0) return 1.0;
-      return sides * sin(TWO_PI / sides) / TWO_PI;
+      return mix(sides*sin(TWO_PI/sides)/TWO_PI,1.0,smoothstep(.30,1.0,pupilOpening));
     }
 `;
 
@@ -195,8 +221,9 @@ export const prefilterShader = {
 const prefilterFunctions = /* glsl */ `
     uniform sampler2D tPrefilter1, tPrefilter2, tPrefilter3, tPrefilter4;
     uniform vec2 prefilterTexels[4];
+    uniform float filterDensity;
     float prefilterLevel(float gatherTexels) {
-      return clamp(ceil(log2(max(gatherTexels, 1.0) / ${GATHER_TEXELS.toFixed(1)})), 0.0, 4.0);
+      return clamp(ceil(log2(max(gatherTexels, 1.0) / (filterDensity>0.0 ? filterDensity : ${GATHER_TEXELS.toFixed(1)}))), 0.0, 4.0);
     }
     /** Bilinear lookup that ignores neighbours holding no sample of the class. */
     vec4 blendCovered(vec4 a, vec4 b, vec4 c, vec4 d, vec2 fraction) {
@@ -232,15 +259,20 @@ export const nearRadiusShader = {
     uniform bool fromCoc;
     varying vec2 vUv;
     void main() {
-      float radius = 0.0;
+      float radius = 0.0, spread = 0.0;
+      float stride = length(direction * vec2(textureSize(tInput, 0)));
       // One pass reaches 28 source texels; a strided pass extends the range.
       for (int i = -28; i <= 28; i++) {
         if (abs(float(i)) > ceil(radiusLimit)) continue;
         vec2 uv = clamp(vUv + float(i) * direction, vec2(0.0), vec2(1.0));
-        float value = texture2D(tInput, uv).r;
-        radius = max(radius, fromCoc ? min(max(-value * 0.5, 0.0), radiusLimit) : value);
+        vec2 sampleRadius = texture2D(tInput, uv).rg;
+        float value = fromCoc ? min(max(-sampleRadius.r * .5, 0.0), radiusLimit) : sampleRadius.r;
+        radius = max(radius, value);
+        // The second channel falls off with distance, independent of the
+        // surface at the receiving pixel. It stays continuous across edges.
+        spread = max(spread, (fromCoc ? value : sampleRadius.g) - abs(float(i)) * stride * .66);
       }
-      gl_FragColor = vec4(radius, 0.0, 0.0, 1.0);
+      gl_FragColor = vec4(radius, spread, 0.0, 1.0);
     }
   `,
 };
@@ -263,25 +295,31 @@ export const foregroundShader = {
       float wide = texture2D(tNearRadiusWide, vUv).r;
       float gather = wide > 28.0 ? max(near, wide) : near;
       if (gather < 0.6) { gl_FragColor = vec4(0.0); return; }
-      float centerDepth = texture2D(tCoc, vUv).g;
+      vec2 centerInfo = texture2D(tCoc, vUv).rg;
+      float centerDepth = centerInfo.g;
       float level = prefilterLevel(gather);
       vec3 sum = vec3(0.0);
       float weights = 0.0;
-      float area = apertureAreaFraction(blades, annular);
+      vec2 pupil = annular>.5 ? vec2(0.0) : pupilOffset(vUv);
+      float area = apertureAreaFraction(blades, annular)*pupilArea(pupil);
       for (int i = 0; i < 64; i++) {
         if (i >= sampleCount) break;
         float distancePx = length(diskSamples[i]) * gather;
         vec2 direction = normalize(diskSamples[i]);
-        vec2 uv = vUv + direction * distancePx * halfTexel;
+        float stretch = pupilRadius(direction,pupil);
+        vec2 uv = vUv + direction * distancePx * stretch * halfTexel;
         // Clamp-to-edge would invent repeated opaque foreground outside the frame.
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
         vec2 sampleInfo = texture2D(tCoc, uv).rg;
-        if (sampleInfo.r >= -0.6 || sampleInfo.g > centerDepth + max(0.002, centerDepth * 0.01)) continue;
+        if (sampleInfo.r >= -0.6) continue;
+        // Two defocused surfaces on the near side can overlap. Rejecting
+        // the second at its original depth boundary carves a sharp cutout.
+        if (centerInfo.r > -1.8 && sampleInfo.g > centerDepth + max(0.002, centerDepth * 0.01)) continue;
         float sourceRadius = min(-sampleInfo.r, maxRadius) * 0.5;
         if (distancePx > sourceRadius) continue;
         float support = apertureMask(direction, distancePx, sourceRadius, blades, annular);
         // Normalize by each source kernel's area, not the number of accepted samples.
-        float weight = support * gather * gather / (max(sourceRadius * sourceRadius, 0.25) * area);
+        float weight = support * stretch * stretch * gather * gather / (max(sourceRadius * sourceRadius, 0.25) * area);
         vec4 source = prefiltered(uv, level);
         // A prefiltered texel without any near sample must not tint the foreground.
         weight *= step(0.001, source.a);
@@ -321,27 +359,160 @@ export const bokehShader = {
       // A frame-wide search lets unrelated highlights lift opaque near surfaces.
       float gather = centerCoc * 0.5;
       float level = reconstruct ? 0.0 : prefilterLevel(gather);
-      vec3 sum = reconstruct ? vec3(0.0) : center;
-      float weightSum = reconstruct ? 0.0 : 1.0;
+      vec2 pupil = annular>.5 ? vec2(0.0) : pupilOffset(vUv);
+      float weightSum = reconstruct ? 0.0 : 1.0-smoothstep(1.0,4.0,gather);
+      vec3 sum = center*weightSum;
+      vec3 surface = vec3(0.0);
+      float surfaceWeight = 0.0;
       for (int i = 0; i < 64; i++) {
         if (i >= sampleCount) break;
         float radius = length(diskSamples[i]) * gather;
         vec2 direction = normalize(diskSamples[i]);
-        vec2 uv = vUv + direction * radius * halfTexel;
+        float stretch = pupilRadius(direction,pupil);
+        vec2 uv = vUv + direction * radius * stretch * halfTexel;
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
         vec2 sampleInfo = texture2D(tCoc, uv).rg;
         // The foreground is composited separately and must not contaminate the base.
-        if (sampleInfo.r < -0.6) continue;
-        if (reconstruct && sampleInfo.g < centerInfo.g - max(0.002, centerInfo.g * 0.01)) continue;
+        if (reconstruct) {
+          // Look through the occluding layer, even when the next surface
+          // is also in front of the focus plane. In opaque interiors keep a
+          // filtered copy of the surface instead of falling back to a sharp texel.
+          float tolerance = max(.002, centerInfo.g * .01);
+          if (sampleInfo.g < centerInfo.g - tolerance) continue;
+          if (sampleInfo.r < -.6 && sampleInfo.g <= centerInfo.g + tolerance) {
+            float w = stretch * stretch * apertureMask(direction, radius, gather, blades, annular);
+            surface += texture2D(tHalfColor, uv).rgb * w;
+            surfaceWeight += w;
+            continue;
+          }
+        } else if (sampleInfo.r < -.6) continue;
         float sampleCoc = min(abs(sampleInfo.r), maxRadius) * 0.5;
         float weight = reconstruct ? 1.0 : smoothstep(-0.5, 0.5, sampleCoc - radius);
+        weight *= stretch*stretch;
         if (!reconstruct) weight *= apertureMask(direction, radius, sampleCoc, blades, annular);
-        vec4 source = prefiltered(uv, level);
+        // The disk of a nearby feather may be tiny compared to the distant
+        // leaves showing behind it. Filter the fill at the leaves' own scale.
+        float sourceLevel = reconstruct && sampleInfo.r > 0.0
+          ? prefilterLevel(sampleCoc) : level;
+        vec4 source = prefiltered(uv, sourceLevel);
         weight *= step(0.001, source.a);
         sum += source.rgb * weight;
         weightSum += weight;
       }
-      gl_FragColor = vec4(weightSum > 0.00001 ? sum / weightSum : center, 1.0);
+      vec3 fallback = surfaceWeight > .00001 ? surface / surfaceWeight : center;
+      gl_FragColor = vec4(weightSum > 0.00001 ? sum / weightSum : fallback, 1.0);
+    }
+  `,
+};
+
+// Smooth the finite aperture samples before adding isolated emitters. Keeping
+// the foreground premultiplied filters silhouette coverage with its radiance.
+export const defocusResolveShader = {
+  vertexShader: fullscreenVertex,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tInput, tCoc, tNearRadius, tNearRadiusWide;
+    uniform vec2 axis;
+    uniform float maxRadius;
+    uniform bool foreground;
+    varying vec2 vUv;
+    void main() {
+      vec4 center = texture2D(tInput, vUv);
+      vec2 info = texture2D(tCoc, vUv).rg;
+      float radius = min(abs(info.x), maxRadius) * .5;
+      if (foreground) {
+        vec2 wide = texture2D(tNearRadiusWide, vUv).rg;
+        vec2 local = texture2D(tNearRadius, vUv).rg;
+        radius = max(local.g, wide.g);
+      }
+      if (radius < 1.0) { gl_FragColor = center; return; }
+      // Keep the support within the extra 192 full-resolution pixels
+      // reserved around each print tile (6 * .4 * 40 half pixels).
+      float sigma = min(40.0, radius * (foreground ? .68 : .40));
+      float stride = max(1.0, sigma * .4);
+      vec4 sum = center;
+      float total = 1.0;
+      for (int i = -6; i <= 6; i++) {
+        if (i == 0) continue;
+        float d = round(float(i) * stride);
+        if (abs(d) > 2.65 * sigma) continue;
+        vec2 uv = vUv + axis * d;
+        vec2 other = texture2D(tCoc, uv).rg;
+        float w = exp(-.5 * d * d / (sigma * sigma));
+        if (foreground) {
+          // Keep the near layer off closer, focused occluders.
+          if (info.x >= -.6 && other.x < -.6 && other.y > info.y * 1.01) continue;
+        } else {
+          // Suppress sharp samples, but allow differently blurred objects
+          // behind the focus plane to blend across depth discontinuities.
+          float relative = other.x * sign(info.x) * .5 / radius;
+          w *= smoothstep(.0, .65, relative);
+        }
+        sum += texture2D(tInput, uv) * w;
+        total += w;
+      }
+      gl_FragColor = sum / total;
+    }
+  `,
+};
+
+// Build a coverage-weighted pyramid of the completed far layer. All near
+// surfaces are holes, including hair and the petals in front of the subject.
+export const FILL_LEVELS = 6;
+export const backgroundFillShader = {
+  vertexShader: fullscreenVertex,
+  fragmentShader: /* glsl */ `
+    varying vec2 vUv;
+    uniform sampler2D tBlur, tCoc;
+    uniform vec2 fillOffset;
+    void main() {
+      ivec2 size = textureSize(tBlur, 0);
+      ivec2 origin = (ivec2(gl_FragCoord.xy) - ivec2(fillOffset)) * 2;
+      vec4 sum = vec4(0.0);
+      for (int i = 0; i < 4; i++) {
+        ivec2 p = clamp(origin + ivec2(i % 2, i / 2), ivec2(0), size - 1);
+        float coverage = smoothstep(-1.8, -.55, texelFetch(tCoc, p, 0).r);
+        sum += vec4(texelFetch(tBlur, p, 0).rgb, 1.0) * coverage;
+      }
+      gl_FragColor = sum * .25;
+    }
+  `,
+};
+
+// Fill exposed regions with the nearest reliable level. If the background
+// is completely hidden, continue the filtered near colour through the hole.
+export const behindForegroundShader = {
+  vertexShader: fullscreenVertex,
+  fragmentShader: /* glsl */ `
+    varying vec2 vUv;
+    uniform sampler2D tBlur, tForeground, tCoc, tFill, tNearRadiusWide;
+    uniform vec2 fillOffset;
+    uniform float maxRadius;
+    void main() {
+      float coc = texture2D(tCoc, vUv).r;
+      vec4 base = texture2D(tBlur, vUv);
+      vec4 near = texture2D(tForeground, vUv);
+      // Continue the fill across the edge, instead of switching layers at
+      // the original silhouette. Leave unobscured focus detail untouched.
+      float interior = smoothstep(.55, 1.8, -coc);
+      float boundary = smoothstep(.10, .52, near.a);
+      if (max(interior, boundary) < .001 || near.a >= .999) { gl_FragColor = base; return; }
+      vec3 fallback = near.a > .001 && interior > .0 ? near.rgb / near.a : base.rgb;
+      vec3 sum = vec3(0.0);
+      float remaining = 1.0;
+      float spread = texture2D(tNearRadiusWide, vUv).g;
+      float last = log2(max(1.0, min(max(-coc, 2.0 * spread), maxRadius) * .375));
+      last = min(last, ${FILL_LEVELS.toFixed(1)});
+      vec2 uv = (gl_FragCoord.xy * .5 + fillOffset) / vec2(textureSize(tFill, 0));
+      for (int i = 0; i <= ${FILL_LEVELS}; i++) {
+        float level = min(last, max(0.0, last - 2.5) * boundary + float(i));
+        vec4 v = textureLod(tFill, uv, level);
+        float weight = smoothstep(.005, .32, v.a) * remaining;
+        sum += v.rgb / max(v.a, .0001) * weight;
+        remaining -= weight;
+        if (remaining < .001 || level >= last) break;
+      }
+      vec3 fill = sum + fallback * remaining;
+      gl_FragColor = vec4(mix(base.rgb, fill, max(interior, boundary)), 1.0);
     }
   `,
 };
@@ -381,20 +552,66 @@ export const compositeShader = {
 
     ${cocFunction}
 
-    vec4 foregroundAt(vec2 uv, float fullDepth) {
+    // A 2x2 depth reduction keeps the nearest surface. A fine background
+    // opening can therefore have no representative in the bilinear footprint.
+    // Search only for those pixels, using the full-resolution CoC as a guide.
+    vec3 recoverFar(vec2 uv, float minimum, vec3 fallback) {
+      vec2 base = floor(uv * halfSize) + .5;
+      for (int ring = 0; ring < 4; ring++) {
+        float stepSize = exp2(float(ring));
+        vec4 sum = vec4(0.0);
+        for (int i = 0; i < 8; i++) {
+          int j = i + (i >= 4 ? 1 : 0);
+          vec2 offset = vec2(float(j % 3), float(j / 3)) - 1.0;
+          vec2 p = (base + offset * stepSize) / halfSize;
+          if (texture2D(tCoc,p).r < minimum) continue;
+          float weight = 1.0 / dot(offset, offset);
+          sum += vec4(texture2D(tBlur,p).rgb, 1.0) * weight;
+        }
+        if (sum.a > 0.0) return sum.rgb / sum.a;
+      }
+      return fallback;
+    }
+
+    vec4 layersAt(vec2 uv, float fullDepth, float signedRadius, inout vec3 blurred) {
       vec2 pixel = uv * halfSize - 0.5;
       vec2 start = floor(pixel), fraction = fract(pixel);
       vec4 sum = vec4(0.0); float weights = 0.0;
+      vec4 farWeights = vec4(0.0);
+      vec4 rimWeights = vec4(0.0);
+      float minimum = min(48.0, signedRadius * .45);
+      bool farPixel = signedRadius > 1.8;
       for (int i = 0; i < 4; i++) {
         vec2 corner = vec2(float(i - (i / 2) * 2), float(i / 2));
         vec2 sampleUv = (start + corner + 0.5) / halfSize;
         vec2 blend = mix(1.0 - fraction, fraction, corner);
         float weight = blend.x * blend.y;
-        float sampleDepth = texture2D(tCoc, sampleUv).g;
-        // Do not upsample a layer gathered for a deeper destination onto a closer surface.
-        if (sampleDepth > fullDepth + max(0.002, fullDepth * 0.01)) continue;
+        vec2 info = texture2D(tCoc, sampleUv).rg;
+        if (farPixel) {
+          if (info.r >= minimum) farWeights[i] = weight;
+          // A softly defocused contour (e.g. a beak behind the eye) still
+          // covers a fraction of the background. Never spread sharp texels.
+          else if (info.g < fullDepth) rimWeights[i] = weight * smoothstep(1.8, 6.0, info.r);
+        }
+        if (signedRadius > -1.8 && info.g > fullDepth + max(0.002, fullDepth * 0.01)) continue;
         sum += texture2D(tForeground, sampleUv) * weight;
         weights += weight;
+      }
+      // Keep the hardware bilinear lookup in uniform regions.
+      float support = dot(farWeights, vec4(1.0));
+      if (farPixel && support < .99999) {
+        float rim = dot(rimWeights, vec4(1.0));
+        float coverage = min(.5, rim);
+        vec4 taps = rimWeights * (coverage / max(rim, .0001));
+        vec3 result = vec3(0.0);
+        if (support < .0001) result = recoverFar(uv, minimum, blurred) * (1.0 - coverage);
+        else taps += farWeights * ((1.0 - coverage) / support);
+        for (int i = 0; i < 4; i++) {
+          if (taps[i] <= 0.0) continue;
+          vec2 corner = vec2(float(i % 2), float(i / 2));
+          result += texture2D(tBlur, (start + corner + .5) / halfSize).rgb * taps[i];
+        }
+        blurred = result;
       }
       return sum / max(weights, 0.00001);
     }
@@ -405,20 +622,20 @@ export const compositeShader = {
       vec3 color = sharp;
       if (dofEnabled) {
         float depth = linearDepth(texture2D(tDepth, uv).r);
-        vec2 ndc = uv * 2.0 - 1.0;
-        float diameter = abs(signedCocDiameterMm(depth, ndc));
-        float radiusPx = 0.5 * diameter * fullWidthPx / sensorWidthMm;
-        float amount = smoothstep(0.55, 1.8, radiusPx);
-        if (amount > 0.001) color = mix(sharp, texture2D(tBlur, uv).rgb, amount);
-        vec4 foreground = foregroundAt(uv, depth);
+        vec2 ndc = sensorUV(uv) * 2.0 - 1.0;
+        float signedRadius = displayRadius(depth, ndc);
+        float amount = smoothstep(0.55, 1.8, abs(signedRadius));
+        vec3 blurred = texture2D(tBlur, uv).rgb;
+        vec4 foreground = layersAt(uv, depth, signedRadius, blurred);
+        color = mix(sharp, blurred, amount);
         color = color * (1.0 - foreground.a) + foreground.rgb;
       }
 
-      vec2 centered = vUv - 0.5;
+      vec2 centered = sensorUV(vUv) - 0.5;
       float radial = dot(centered, centered) * 2.0;
       color *= 1.0 - vignetteAmount * pow(clamp(radial, 0.0, 1.4), 1.35);
 
-      color = applySensorNoise(color, vUv);
+      color = applySensorNoise(color, sensorUV(vUv));
 
       gl_FragColor = vec4(max(color, vec3(0.0)), 1.0);
       #include <tonemapping_fragment>

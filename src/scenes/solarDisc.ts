@@ -61,6 +61,11 @@ export function createSolarDisc(sun: THREE.DirectionalLight) {
     const fisheye = camera.userData.solarProjection;
     u.fisheye.value = !!fisheye;
     if (fisheye) {
+      if (fisheye.rect) {
+        const rect = fisheye.rect, viewport = u.viewport.value;
+        viewport.z /= rect.x; viewport.w /= rect.y;
+        viewport.x -= rect.z*viewport.z; viewport.y -= rect.w*viewport.w;
+      }
       u.sensorSize.value.set(fisheye.widthMm, fisheye.heightMm);
       u.focalMm.value = fisheye.focalMm;
     }

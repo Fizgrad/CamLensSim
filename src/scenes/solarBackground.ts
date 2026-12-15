@@ -64,6 +64,11 @@ export function createSolarBackground(scene: THREE.Scene, sun: THREE.Directional
     const fisheye = camera.userData.solarProjection;
     material.uniforms.fisheye.value = !!fisheye;
     if (fisheye) {
+      if (fisheye.rect) {
+        const rect = fisheye.rect, viewport = material.uniforms.viewport.value;
+        viewport.z /= rect.x; viewport.w /= rect.y;
+        viewport.x -= rect.z*viewport.z; viewport.y -= rect.w*viewport.w;
+      }
       material.uniforms.sensorSize.value.set(fisheye.widthMm, fisheye.heightMm);
       material.uniforms.focalMm.value = fisheye.focalMm;
     }

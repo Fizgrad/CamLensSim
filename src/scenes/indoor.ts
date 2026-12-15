@@ -77,7 +77,8 @@ export const indoorScene: SceneDefinition = {
     { id: 'background', label: '背景 · 花器', position: { x: 1.15, y: 0.5, z: -1.7 } },
     { id: 'backdrop', label: '远景 · 画框', position: { x: 0.78, y: 1.7, z: -2.56 } },
   ],
-  create() {
+  create(context) {
+    const detail = context?.print ? 2 : 1;
     const scene = new THREE.Scene();
     const sky = applyAfternoonSky(scene, 'indoor');
 
@@ -93,11 +94,11 @@ export const indoorScene: SceneDefinition = {
     };
 
     const plaster = registerTextures(createPlasterSurface());
-    const wood = registerTextures(createWoodSurface());
-    const linen = registerTextures(createLinenSurface());
-    const stoneware = registerTextures(createStonewareSurface(317, [0.79, 0.46, 0.28]));
-    const tealWare = registerTextures(createStonewareSurface(613, [0.23, 0.40, 0.29]));
-    const ashWare = registerTextures(createStonewareSurface(827, [0.52, 0.5, 0.45]));
+    const wood = registerTextures(createWoodSurface(detail));
+    const linen = registerTextures(createLinenSurface(detail));
+    const stoneware = registerTextures(createStonewareSurface(317, [0.79, 0.46, 0.28], detail));
+    const tealWare = registerTextures(createStonewareSurface(613, [0.23, 0.40, 0.29], detail));
+    const ashWare = registerTextures(createStonewareSurface(827, [0.52, 0.5, 0.45], detail));
     const paper = registerTextures(createPaperSurface());
     const artworkTexture = createArtworkTexture();
     const contactTexture = createContactShadowTexture();
@@ -143,6 +144,7 @@ export const indoorScene: SceneDefinition = {
       normalMap: linen.normalMap,
       roughnessMap: linen.roughnessMap,
       color: '#e4d5ba',
+      sheen: 0.24, sheenColor: new THREE.Color('#dfd1b2'), sheenRoughness: .85,
       roughness: 1,
       normalScale: new THREE.Vector2(0.25, 0.25),
       side: THREE.DoubleSide,
@@ -362,23 +364,19 @@ export const indoorScene: SceneDefinition = {
       [0.1, 0.568],
       [0.072, 0.57],
       [0.068, 0.55],
+      [0.078, 0.50], [0.085, 0.45], [0.15, 0.34], [0.18, 0.19],
+      [0.166, 0.093], [0.124, 0.04], [0, 0.03],
     ];
-    // Shallow wheel-thrown rings fade out at the foot and glazed lip.
-    const vaseGeometry = ceramicGeometry(vaseProfile, 128);
+    // Keep fine wheel marks in the glaze normal map, independent of tessellation.
+    const vaseGeometry = ceramicGeometry(vaseProfile, 144, .00012);
     const wall = vaseGeometry.attributes.position;
     const glaze = new Float32Array(wall.count * 3);
     const clay = new THREE.Color('#d49978'), ivory = new THREE.Color('#fff5df');
     const tint = new THREE.Color();
     for (let i = 0; i < wall.count; i++) {
       const y = wall.getY(i);
-      const ring = Math.sin(y * 310 + 0.7 * Math.sin(y * 45));
-      const fade = THREE.MathUtils.smoothstep(y, 0.02, 0.08) * (1 - THREE.MathUtils.smoothstep(y, 0.43, 0.50));
-      const scale = 1 + ring * fade * 0.003;
-      wall.setXYZ(i, wall.getX(i) * scale, y, wall.getZ(i) * scale);
-      tint.copy(clay).lerp(ivory, THREE.MathUtils.smoothstep(y, 0.04, 0.39))
-        .multiplyScalar(1 + ring * fade * 0.045).toArray(glaze, i * 3);
+      tint.copy(clay).lerp(ivory, THREE.MathUtils.smoothstep(y, 0.04, 0.39)).toArray(glaze, i * 3);
     }
-    vaseGeometry.computeVertexNormals();
     vaseGeometry.setAttribute('color', new THREE.BufferAttribute(glaze, 3));
     const vaseGlaze = stonewareMaterial.clone();
     vaseGlaze.vertexColors = true;
@@ -510,7 +508,7 @@ export const indoorScene: SceneDefinition = {
       [0.08, 0.024],
       [0, 0.024],
     ];
-    const pitcherGeometry = ceramicGeometry(pitcherProfile);
+    const pitcherGeometry = ceramicGeometry(pitcherProfile, 120, .00015);
     // Pull both walls of the lip opposite the handle into a pouring spout.
     const rim = pitcherGeometry.attributes.position;
     for (let i = 0; i < rim.count; i++) {
@@ -519,7 +517,14 @@ export const indoorScene: SceneDefinition = {
         * THREE.MathUtils.smoothstep(y, 0.25, 0.34);
       rim.setXYZ(i, x - 0.058 * lip, y + 0.018 * lip, z);
     }
+    // Only the lip moved. Keep analytic normals on the body and UV seam.
+    const original = pitcherGeometry.attributes.normal.clone();
     pitcherGeometry.computeVertexNormals();
+    for (let i = 0; i < rim.count; i++) {
+      if (rim.getX(i) >= 0 || rim.getY(i) < .24) {
+        pitcherGeometry.attributes.normal.setXYZ(i, original.getX(i), original.getY(i), original.getZ(i));
+      }
+    }
     add(pitcherGeometry, tealMaterial, 0.36, TABLE_TOP + 0.004, 0.06).scale.set(1, 1, 0.96);
     const handleCurve = new THREE.CatmullRomCurve3([
       new THREE.Vector3(0.1, 0.27, 0),
@@ -527,7 +532,7 @@ export const indoorScene: SceneDefinition = {
       new THREE.Vector3(0.21, 0.13, 0),
       new THREE.Vector3(0.125, 0.055, 0),
     ]);
-    const handleGeometry = new THREE.TubeGeometry(handleCurve, 24, 0.011, 8, false);
+    const handleGeometry = new THREE.TubeGeometry(handleCurve, 40, 0.011, 16, false);
     add(handleGeometry, tealMaterial, 0.36, TABLE_TOP + 0.004, 0.06);
     addContactShadow(scene, contactTexture, 0.36, TABLE_TOP + 0.006, 0.06, 0.42, 0.42, 0.28);
 
@@ -546,11 +551,15 @@ export const indoorScene: SceneDefinition = {
     ];
     const bowlGeometry = ceramicGeometry(bowlProfile);
     add(bowlGeometry, brassMaterial, 0.42, TABLE_TOP + 0.004, 0.44);
-    const fruit = new THREE.SphereGeometry(0.059, 28, 20);
+    const fruit = new THREE.SphereGeometry(0.059, 40, 28);
     const skin = fruit.attributes.position;
     for (let i = 0; i < skin.count; i++) {
       const radius = Math.hypot(skin.getX(i), skin.getZ(i));
-      skin.setY(i, skin.getY(i) * (0.93 - 0.20 * Math.exp(-((radius / 0.018) ** 2))));
+      const x = skin.getX(i), y = skin.getY(i), z = skin.getZ(i);
+      const lobes = Math.cos(5 * Math.atan2(z, x) + 9 * y);
+      const width = 1 + 1.4 * y + .018 * lobes;
+      const dimple = Math.exp(-((radius / .018) ** 2));
+      skin.setXYZ(i, x * width, y * (.93 - .24 * dimple + .02 * lobes * (1 - dimple)), z * width);
     }
     fruit.computeVertexNormals();
     for (const [fx, fz, scale, color] of [
@@ -680,8 +689,9 @@ export const indoorScene: SceneDefinition = {
     // ------------------------------------------------ bokeh light strand ---
     // Small warm bulbs far behind the subject: defocused highlights reveal the
     // aperture blade shape, which is one of the clearest depth-of-field cues.
-    const bulbMaterial = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(7.5, 4.9, 2.7),
+    const bulbMaterial = new THREE.MeshStandardMaterial({
+      color: 0x000000,
+      emissive: new THREE.Color(50, 28, 12),
       toneMapped: false,
     });
     materials.add(bulbMaterial);
@@ -865,17 +875,27 @@ export const indoorScene: SceneDefinition = {
       [0.26, TABLE_TOP + 0.019, 0.56]], 0.0025);
     model.ellipsoid(brassMaterial, [0.26, TABLE_TOP + 0.019, 0.56], [0.014, 0.002, 0.023], 24).rotation.y = -0.5;
     // Page signatures and spine bands give the books readable edge detail at close focus.
+    const pages = new THREE.InstancedMesh(new RoundedBoxGeometry(1, .0008, .001, 1, .0002),
+      paperMaterial, bookSpecs.length * 6);
+    const bands = new THREE.InstancedMesh(new RoundedBoxGeometry(.0015, 1, .006, 1, .0005),
+      brassMaterial, bookSpecs.length * 2);
+    const detailTransform = new THREE.Matrix4();
     bookGroup.children.forEach((book, index) => {
-      const details = createModeling(book);
       const [width, height, depth] = bookSpecs[index];
-      for (let i = 1; i < 7; i++) {
-        details.box(paperMaterial, [0, height * (0.16 + i * 0.10), depth * 0.485],
-          [width * 0.92, 0.0008, 0.001], 0.0002);
+      book.updateMatrix();
+      for (let i = 0; i < 6; i++) {
+        detailTransform.makeScale(width * .92, 1, 1).setPosition(0, height * (.26 + i * .1), depth * .485);
+        pages.setMatrixAt(index * 6 + i, detailTransform.premultiply(book.matrix));
       }
-      for (const z of [-depth * 0.3, depth * 0.3]) {
-        details.box(brassMaterial, [-width * 0.505, height * 0.5, z], [0.0015, height * 0.68, 0.006], 0.0005);
+      for (let i = 0; i < 2; i++) {
+        detailTransform.makeScale(1, height * .68, 1).setPosition(-width * .505, height * .5, depth * (i ? .3 : -.3));
+        bands.setMatrixAt(index * 2 + i, detailTransform.premultiply(book.matrix));
       }
     });
+    for (const detail of [pages, bands]) {
+      detail.castShadow = detail.receiveShadow = true;
+      bookGroup.add(detail);
+    }
 
     // -------------------------------------------------------------- lights ---
     scene.add(new THREE.HemisphereLight('#fff4df', '#e9c69f', 2.1));

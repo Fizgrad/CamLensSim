@@ -1,3 +1,9 @@
+import { highlightPass } from './highlights';
+import type { RenderTile } from '../photography/tiles';
+import { exposureSamples, pendulumPosition } from '../photography/sampling';
+import { birdFraming } from '../photography/bird';
+import { ShootingRig } from './shootingRig';
+import { encode } from '../photography/album';
 import { portraitFraming, type PortraitFrame } from '../domain/portraitFraming';
 import { disposeScene } from '../scenes/modeling';
 import { patchSolarShadow } from './solarShadow';
@@ -22,6 +28,10 @@ import { exposureScale, exposureValue, workingFovDeg, tiltFocusModel } from '../
 import type { SceneDefinition, SceneInstance } from '../scenes/types';
 import {
   bokehShader,
+  defocusResolveShader,
+  behindForegroundShader,
+  backgroundFillShader,
+  FILL_LEVELS,
   nearRadiusShader,
   foregroundShader,
   cocShader,
@@ -74,7 +84,7 @@ const FISHEYE_PROJECT_VERTEX = /* glsl */ `
     // Spherical clipping is done per fragment, including triangles crossing a
     // radial near/far boundary. Do not clip the rear hemisphere as perspective z.
     float ndcZ = clamp(d, 0.000001, 0.999999) * 2.0 - 1.0;
-    gl_Position = vec4(radial * (r / uHalfSensorMm), ndcZ, 1.0);
+    gl_Position = vec4((radial * (r / uHalfSensorMm) + 1.0 - 2.0*uSensorRect.zw)/uSensorRect.xy - 1.0, ndcZ, 1.0);
   } else {
     gl_Position = projectionMatrix * mvPosition;
   }
@@ -97,7 +107,9 @@ export class SimulatorRenderer {
   private pathPreview: PathTracingPreview | null = null;
   private traceRequested = false;
   private traceSupported = true;
-  private tracePreparing = false;
+  private traceBuild: AbortController | null = null;
+  private outputDirty = true;
+  private traceWake?: ReturnType<typeof setTimeout>;
   private traceFailed = false;
   private traceDirty = true;
   private traceGeneration = 0;
@@ -107,14 +119,28 @@ export class SimulatorRenderer {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly camera = new THREE.PerspectiveCamera(30, 1.5, 0.08, 80);
   private readonly world: SceneInstance;
+  private readonly rig: ShootingRig;
+  private paused = false;
+  private stacking = false;
+  private stackVersion = 0;
+  private stackTimer?: ReturnType<typeof setTimeout>;
+  private stackView?: ViewSettings;
+  private stackFrame?: HTMLCanvasElement;
+  private stackName = '';
+  private shutter = 0;
   private readonly observer: ResizeObserver;
   private readonly raycaster = new THREE.Raycaster();
+  private readonly highlights = highlightPass();
   private readonly quadScene = new THREE.Scene();
   private readonly quadCamera = new THREE.Camera();
   private readonly quad: THREE.Mesh;
   private readonly downsampleMaterial: THREE.ShaderMaterial;
   private readonly cocMaterial: THREE.ShaderMaterial;
   private readonly nearRadiusMaterial: THREE.ShaderMaterial;
+  private fillTarget: THREE.WebGLRenderTarget | null = null;
+  private readonly fillMaterial: THREE.ShaderMaterial;
+  private readonly behindMaterial: THREE.ShaderMaterial;
+  private readonly resolveMaterial: THREE.ShaderMaterial;
   private readonly prefilterMaterial: THREE.ShaderMaterial;
   private readonly foregroundMaterial: THREE.ShaderMaterial;
   private readonly bokehMaterial: THREE.ShaderMaterial;
@@ -183,6 +209,7 @@ export class SimulatorRenderer {
     private readonly onTraceStatus: (message: string) => void = () => {},
     portraitActor?: THREE.Group,
     robin?: THREE.Group,
+    private readonly outputSize?: { width: number; height: number },
   ) {
     this.camera.near = definition.cameraNear;
     this.camera.far = definition.cameraFar;
@@ -192,10 +219,27 @@ export class SimulatorRenderer {
       alpha: false,
       stencil: false,
     });
+    // Three r180's compileAsync timer assumes that a program still exists
+    // after its material has been released. Cancellation can dispose it between
+    // polls. Keep the parallel compile, and retire those entries safely.
+    this.renderer.compileAsync = async (scene, camera, target) => {
+      const pending = this.renderer.compile(scene, camera, target);
+      while (pending.size && !this.disposed && !this.lost) {
+        for (const material of pending) {
+          const props = this.renderer.properties.get(material) as { currentProgram?: { isReady(): boolean } };
+          if (!props.currentProgram || props.currentProgram.isReady()) pending.delete(material);
+        }
+        if (pending.size) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return scene;
+    };
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = BASE_EXPOSURE;
     this.renderer.shadowMap.enabled = true;
+    // Lights and casters are fixed in world space until a portrait changes.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.setAttribute(
       'aria-label',
@@ -206,7 +250,13 @@ export class SimulatorRenderer {
     this.renderer.domElement.addEventListener('webglcontextrestored', this.contextRestored);
     host.appendChild(this.renderer.domElement);
 
-    this.world = definition.create({ renderer: this.renderer, portraitActor, robin });
+    this.world = definition.create({ renderer: this.renderer, portraitActor, robin, print:!!outputSize });
+    if (outputSize) {
+      const shadow = this.world.sunlight.sun.shadow;
+      const edge = Math.min(4096,this.renderer.capabilities.maxTextureSize);
+      shadow.mapSize.set(edge,edge);
+    }
+    this.rig = new ShootingRig(this.world);
     if (portraitActor) this.describePortrait(portraitActor);
     this.world.setQuality?.(this.quality);
     this.attachFisheyeProjection();
@@ -227,6 +277,7 @@ export class SimulatorRenderer {
       });
 
     this.downsampleMaterial = postMaterial(downsampleShader, {
+      blurRadii:{value:null}, splitHighlights:{value:true},
       tColor: { value: null },
       tDepth: { value: null }, nearPlane: { value: this.camera.near }, farPlane: { value: this.camera.far },
       texel: { value: new THREE.Vector2() },
@@ -262,6 +313,18 @@ export class SimulatorRenderer {
     this.nearRadiusMaterial = postMaterial(nearRadiusShader, {
       tInput: { value: null }, direction: { value: new THREE.Vector2() },
       radiusLimit: { value: 28 }, fromCoc: { value: true },
+    });
+    const fillOffset = { value: new THREE.Vector2() };
+    this.fillMaterial = postMaterial(backgroundFillShader, { fillOffset, tBlur: {value:null}, tCoc: {value:null} });
+    this.behindMaterial = postMaterial(behindForegroundShader, {
+      fillOffset,
+      tBlur: { value: null }, tForeground: { value: null }, tCoc: { value: null },
+      tNearRadiusWide: { value: null }, tFill: { value: null }, maxRadius: { value: 0 },
+    });
+    this.resolveMaterial = postMaterial(defocusResolveShader, {
+      tInput: { value: null }, tCoc: { value: null }, axis: { value: new THREE.Vector2() },
+      tNearRadius: { value: null }, tNearRadiusWide: { value: null },
+      maxRadius: { value: 0 }, foreground: { value: false },
     });
     this.prefilterMaterial = postMaterial(prefilterShader, {
       tSource: { value: null }, tCoc: { value: null }, sourceTexel: { value: new THREE.Vector2() },
@@ -302,11 +365,12 @@ export class SimulatorRenderer {
       vertexShader: compositeShader.vertexShader,
       fragmentShader: /* glsl */ `
         varying vec2 vUv;
+        uniform vec4 sensorRect;
         uniform sampler2D tColor;
         ${sunlightComposite}
         ${sensorNoiseShader}
         void main() {
-          gl_FragColor = vec4(applySensorNoise(litColor(vUv), vUv), 1.0);
+          gl_FragColor = vec4(applySensorNoise(litColor(vUv), vUv*sensorRect.xy+sensorRect.zw), 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -326,12 +390,21 @@ export class SimulatorRenderer {
         shotVariance: { value: this.noise.shotVariance }, readVariance: { value: this.noise.readVariance },
       });
     }
+    for (const pass of [this.cocMaterial,this.compositeMaterial,this.traceCompositeMaterial,this.sunlightMaterial]) {
+      if (pass) pass.uniforms.sensorRect = {value:this.sensorRect};
+    }
+    for (const pass of [this.bokehMaterial,this.foregroundMaterial,this.highlights.material]) {
+      Object.assign(pass.uniforms,{
+        pupilRect:{value:this.sensorRect},pupilOpening:{value:1},pupilAspect:{value:1.5},
+        pupilShift:{value:new THREE.Vector2()},filterDensity:{value:6},
+      });
+    }
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.compositeMaterial);
     this.quad.frustumCulled = false;
     this.quadScene.add(this.quad);
 
     this.observer = new ResizeObserver(this.resize);
-    this.observer.observe(host);
+    if (!outputSize) this.observer.observe(host);
     this.resize();
   }
 
@@ -342,6 +415,16 @@ export class SimulatorRenderer {
     view: ViewSettings,
   ) {
     this.sensor = sensor;
+    this.shutter = parameters.shutterSeconds;
+    this.stackView = view.renderMode === 'multiframe' ? view : undefined;
+    if (this.rig.apply(view)) {
+      this.renderer.shadowMap.needsUpdate = true;
+      this.cancelTraceBuild();
+      this.pathPreview?.dispose();
+      this.pathPreview = null;
+      this.traceDirty = true;
+      this.traceFailed = false;
+    }
     const pose = parameters.pose;
     this.aspect = sensor.widthMm / sensor.heightMm;
     const isFisheye = lensPreset.kind === 'fisheye';
@@ -365,6 +448,9 @@ export class SimulatorRenderer {
     this.camera.position.set(pose.x, pose.y, pose.z);
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.set(pose.pitchDeg * DEG, pose.yawDeg * DEG, 0);
+    if (view.followMotion && view.motionTime !== undefined) {
+      this.camera.lookAt(new THREE.Vector3().copy(pendulumPosition(view.motionTime)));
+    }
     this.camera.updateMatrixWorld();
 
     // Oblique (lens-shift) frustum built by hand, falling back to the standard
@@ -385,6 +471,14 @@ export class SimulatorRenderer {
       near,
       far,
     );
+    if (this.tile) {
+      const {x:sx,y:sy,z:ox,w:oy} = this.sensorRect;
+      projection.elements[0] /= sx;
+      projection.elements[5] /= sy;
+      projection.elements[8] = (projection.elements[8]+2*ox+sx-1)/sx;
+      projection.elements[9] = (projection.elements[9]+2*oy+sy-1)/sy;
+      if (isFisheye) this.camera.userData.solarProjection.rect = this.sensorRect;
+    }
     this.camera.projectionMatrix.copy(projection);
     this.camera.projectionMatrixInverse.copy(projection).invert();
 
@@ -413,6 +507,13 @@ export class SimulatorRenderer {
       annular: lensPreset.kind === 'mirror',
     };
 
+    const opening = Math.min(1,lensPreset.minAperture/parameters.aperture);
+    for (const pass of [this.bokehMaterial,this.foregroundMaterial,this.highlights.material]) {
+      pass.uniforms.pupilOpening.value = opening;
+      pass.uniforms.pupilAspect.value = this.aspect;
+      pass.uniforms.pupilShift.value.set(parameters.shiftX,parameters.shiftY);
+    }
+    this.camera.userData.pupil = {opening,shift:[parameters.shiftX,parameters.shiftY],rect:this.sensorRect.toArray()};
     const ev100 = exposureValue(parameters.aperture, parameters.shutterSeconds, parameters.iso);
     const relativeExposure = exposureScale(ev100);
     this.renderer.toneMappingExposure =
@@ -430,7 +531,7 @@ export class SimulatorRenderer {
       this.noiseSignature = noiseSignature;
       this.noiseSeed = (this.noiseSeed + 1) % 4096;
     }
-    const nextRatio = qualityPixelRatio(view.quality, window.devicePixelRatio);
+    const nextRatio = this.outputSize ? 1 : qualityPixelRatio(view.quality, window.devicePixelRatio);
     const nextSamples = RENDER_QUALITY[view.quality].msaa;
     if (nextRatio !== this.pixelRatio || nextSamples !== this.targetSamples) {
       this.pixelRatio = nextRatio;
@@ -443,16 +544,158 @@ export class SimulatorRenderer {
     this.traceSupported = !isFisheye && lensPreset.kind !== 'mirror' && Math.abs(parameters.tiltDeg) < 0.001;
     const traceSignature = JSON.stringify([this.camera.matrixWorld.elements, this.camera.projectionMatrix.elements,
       // Exposure is applied only in the output pass; it must not reset radiance accumulation.
-      this.lens, this.dofEnabled, this.quality]);
+      this.lens, this.camera.userData.pupil, this.dofEnabled, this.quality]);
     if (traceSignature !== this.traceSignature) {
       this.traceSignature = traceSignature;
       this.traceDirty = true;
       this.lastTraceUpdate = performance.now();
     }
+    this.outputDirty = true;
+    if (!this.traceRequested || !this.traceSupported) this.cancelTraceBuild();
     if (!this.traceRequested) this.reportTrace('');
     else if (!this.traceSupported) this.reportTrace('当前镜头使用实时预览，光追支持普通透视与平移镜头');
     else if (!this.traceFailed) void this.preparePathTracing();
     this.invalidate();
+  }
+
+  frameBird(definition: SceneDefinition, parameters: CameraParameters, sensor: SensorPreset, lens: LensPreset) {
+    const bird = this.world.scene.getObjectByName('life-size-robin');
+    if (!bird) return null;
+    const eye = definition.defaultFocusPoint;
+    const pose = birdFraming(new THREE.Box3().setFromObject(bird, true), eye, parameters, sensor, lens, definition.poseLimits);
+    if (!pose) return null;
+    const origin = new THREE.Vector3().copy(pose);
+    const ray = new THREE.Raycaster(origin, new THREE.Vector3().copy(eye).sub(origin).normalize(), 0, origin.distanceTo(eye));
+    const hit = ray.intersectObjects(this.world.scene.children)[0];
+    if (hit && !bird.getObjectById(hit.object.id) && hit.point.distanceTo(eye) > .01) return null;
+    return { patch: pose, focusPoint: eye };
+  }
+
+  setDeveloping(busy: boolean) {
+    this.paused = busy;
+    if (busy) {
+      this.cancelTraceBuild();
+      this.pathPreview?.dispose();
+      this.pathPreview = null;
+      if (this.traceRequested) this.reportTrace('精修中，取景暂用实时模式');
+    } else if (this.traceRequested && this.traceSupported && !this.traceFailed) {
+      void this.preparePathTracing();
+    }
+    this.invalidate();
+  }
+
+  private tile?: RenderTile;
+  private readonly sensorRect = new THREE.Vector4(1,1,0,0);
+  private finalSample = 0;
+
+  setTile(tile:RenderTile, finalSample:number) {
+    if (!this.outputSize || tile.width !== this.bufferWidth || tile.height !== this.bufferHeight)
+      throw new Error('精修尺寸超出设备能力，请降低分辨率');
+    this.tile = tile;
+    // Align the quarter-resolution coverage pyramid to the full sensor.
+    const block = 2 ** FILL_LEVELS;
+    this.fillMaterial.uniforms.fillOffset.value.set((tile.left / 4) % block, (tile.bottom / 4) % block);
+    this.camera.userData.printOrigin = [tile.left,tile.bottom];
+    this.camera.userData.printScale = [tile.width/tile.fullWidth,tile.height/tile.fullHeight];
+    this.finalSample = finalSample;
+    this.sensorRect.set(tile.width/tile.fullWidth,tile.height/tile.fullHeight,
+      tile.left/tile.fullWidth,tile.bottom/tile.fullHeight);
+  }
+
+  private stackRaw?: Float32Array;
+
+  // A linear floating-point render target bypasses Three's screen-only ACES
+  // and sRGB transforms. Keep the lens, scene lighting and simulated noise.
+  linearFrame(sum?: Float32Array, count = 1) {
+    if (!this.renderer.extensions.has('EXT_color_buffer_float')) throw new Error('此设备无法读取线性帧，请选择 PNG');
+    const width = this.bufferWidth, height = this.bufferHeight;
+    const target = new THREE.WebGLRenderTarget(width,height,{type:THREE.FloatType,depthBuffer:false,
+      minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter});
+    const previous = this.renderer.getRenderTarget();
+    const material = this.quad.material;
+    try {
+      this.quad.material = this.host.dataset.renderMode === 'pathtraced' ? this.traceCompositeMaterial : this.compositeMaterial;
+      this.renderer.setRenderTarget(target);
+      this.renderer.render(this.quadScene,this.quadCamera);
+      const pixels = new Float32Array(width*height*4);
+      this.renderer.readRenderTargetPixels(target,0,0,width,height,pixels);
+      if (pixels[3] !== 1) throw new Error('RAW 读取失败，请切换为 PNG');
+      const scale = this.renderer.toneMappingExposure / count;
+      const output = sum ?? pixels;
+      for (let i=0;i<pixels.length;i++) output[i] = (sum ? sum[i] : 0) + pixels[i]*scale;
+      return output;
+    } finally {
+      this.renderer.setRenderTarget(previous);
+      this.quad.material = material;
+      target.dispose();
+    }
+  }
+
+  snapshot(raw = false) {
+    const {canvas,method} = this.photoFrame();
+    const image = encode(canvas);
+    const linear = raw ? (canvas === this.stackFrame ? this.stackRaw : this.linearFrame()) : undefined;
+    if (raw && !linear) throw new Error('请等待多帧 RAW 合成完成');
+    return { image, linear, width:canvas.width, height:canvas.height, method };
+  }
+
+  eyeDetail(eye: Vec3) {
+    if (this.lens.fisheye) throw new Error('请使用透视镜头查看鸟眼');
+    const center = new THREE.Vector3().copy(eye).project(this.camera);
+    if (Math.max(Math.abs(center.x), Math.abs(center.y), Math.abs(center.z)) > 1) {
+      throw new Error('鸟眼在画面外，请先重新构图');
+    }
+    const {canvas} = this.photoFrame();
+    const crop = document.createElement('canvas');
+    crop.width = crop.height = 128;
+    const x = Math.round((center.x+1)*canvas.width/2) - 64;
+    const y = Math.round((1-center.y)*canvas.height/2) - 64;
+    crop.getContext('2d')!.drawImage(canvas,-x,-y);
+    return crop.toDataURL();
+  }
+
+  private photoFrame() {
+    if (this.stacking) throw new Error('正在合成，请在合成完成后拍照');
+    if (this.stackFrame && this.stackView) {
+      const canvas = this.stackFrame;
+      return { canvas, method: this.stackName };
+    }
+    if (this.lost || this.disposed || !this.sceneTarget) throw new Error('取景器尚未就绪');
+    // WebGL discards the back buffer after presentation. Recompose the last
+    // complete sample before encoding, leaving viewfinder overlays in the DOM.
+    if (!this.outputDirty && this.host.dataset.renderMode === 'pathtraced' && this.pathPreview) {
+      this.present(this.traceCompositeMaterial);
+    } else {
+      this.outputDirty = true;
+      this.renderFrame();
+    }
+    const canvas = this.renderer.domElement;
+    const samples = Number(this.host.dataset.pathSamples);
+    return { canvas,
+      method: samples ? '光追 · ' + samples + ' 次' : '实时' };
+  }
+
+  // A detached renderer owns this camera. Each sample starts with update()
+  // so projection offsets never accumulate or change the live view.
+  developFrame(dx: number, dy: number) {
+    if (!this.outputSize || this.disposed || this.lost) throw new Error('精修中断，显卡暂不可用');
+    if (this.traceRequested && (this.traceFailed || !this.traceSupported)) throw new Error('当前无法使用光追，请选择多帧精修');
+    if (this.traceRequested && !this.pathPreview) return null;
+    this.camera.projectionMatrix.elements[8] += dx * 2 / this.bufferWidth;
+    this.camera.projectionMatrix.elements[9] += dy * 2 / this.bufferHeight;
+    this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert();
+    if (!this.traceRequested && this.dofEnabled) {
+      // Rotate the integration pattern independently of the fixed iris blades.
+      // Every tile uses the same orientation at the same exposure instant.
+      const angle = (dx+.5)*Math.PI;
+      const c = Math.cos(angle), s = Math.sin(angle);
+      const points = DOF_DISK_SAMPLES[this.quality].map(({x,y})=>new THREE.Vector2(x*c-y*s,y*c+x*s));
+      this.bokehMaterial.uniforms.diskSamples.value = points;
+      this.foregroundMaterial.uniforms.diskSamples.value = points;
+    }
+    this.lastTraceUpdate = -Infinity;
+    this.renderFrame();
+    return { canvas: this.renderer.domElement, samples: Number(this.host.dataset.pathSamples) };
   }
 
   private portraitEyes(actor: THREE.Object3D): THREE.Vector3[] {
@@ -566,13 +809,25 @@ export class SimulatorRenderer {
     const fullHeight = this.bufferHeight;
     // Bokeh keeps growing with the aperture up to a tenth of the frame width;
     // a lower cap made fast apertures (e.g. f/2 against f/0.95) look identical.
-    const maxRadius = blurRadiusLimit(fullWidth);
+    const sensorPixels = this.tile?.fullWidth ?? fullWidth;
+    const maxRadius = blurRadiusLimit(sensorPixels);
     const sampleCount = RENDER_QUALITY[view.quality].dofSamples;
     const lens = this.lens;
     const focusModel = tiltFocusModel(lens.focalMm, lens.focusM, lens.tiltRad / DEG);
 
     const downsample = this.downsampleMaterial.uniforms;
     downsample.tColor.value = this.sceneTarget.texture;
+    downsample.blurRadii.value = this.cocTarget!.texture;
+    const scatter = this.highlights.material.uniforms;
+    scatter.tHalfColor.value = this.halfColorTarget!.texture;
+    scatter.tCoc.value = this.cocTarget!.texture;
+    scatter.maxRadius.value = maxRadius;
+    scatter.blades.value = lens.blades;
+    scatter.annular.value = lens.annular ? 1 : 0;
+    this.highlights.geometry.instanceCount = this.halfWidth*this.halfHeight;
+    const density = Math.max(3,Math.sqrt(sampleCount)*.76);
+    this.bokehMaterial.uniforms.filterDensity.value = density;
+    this.foregroundMaterial.uniforms.filterDensity.value = density;
     downsample.tDepth.value = this.sceneTarget.depthTexture;
     downsample.nearPlane.value = this.camera.near;
     downsample.farPlane.value = this.camera.far;
@@ -588,7 +843,7 @@ export class SimulatorRenderer {
     coc.inverseFocusM.value = 1 / lens.focusM;
     coc.sensorWidthMm.value = lens.sensorWidthMm;
     coc.diffractionMm.value = lens.diffractionMm;
-    coc.fullWidthPx.value = fullWidth;
+    coc.fullWidthPx.value = sensorPixels;
     coc.focusGradientPerM.value = focusModel.gradientPerM;
     coc.imageDistanceMm.value = focusModel.imageDistanceMm;
     coc.shiftY.value = lens.shiftY;
@@ -633,7 +888,17 @@ export class SimulatorRenderer {
 
     const composite = this.compositeMaterial.uniforms;
     composite.tColor.value = this.sceneTarget.texture;
-    composite.tBlur.value = this.blurTarget?.texture ?? null;
+    // Half color is consumed by the last highlight draw and can be reused.
+    const behind = this.behindMaterial.uniforms;
+    behind.tBlur.value = this.blurTarget!.texture;
+    behind.tForeground.value = this.foregroundTarget!.texture;
+    behind.tCoc.value = this.cocTarget!.texture;
+    behind.tNearRadiusWide.value = this.nearRadiusWideTarget!.texture;
+    behind.tFill.value = this.fillTarget!.texture;
+    this.fillMaterial.uniforms.tBlur.value = this.blurTarget!.texture;
+    this.fillMaterial.uniforms.tCoc.value = this.cocTarget!.texture;
+    behind.maxRadius.value = maxRadius;
+    composite.tBlur.value = this.halfColorTarget!.texture;
     composite.tForeground.value = this.foregroundTarget?.texture ?? null;
     composite.tCoc.value = this.cocTarget?.texture ?? null;
     composite.halfSize.value.set(this.halfWidth, this.halfHeight);
@@ -646,7 +911,7 @@ export class SimulatorRenderer {
     composite.inverseFocusM.value = 1 / lens.focusM;
     composite.sensorWidthMm.value = lens.sensorWidthMm;
     composite.diffractionMm.value = lens.diffractionMm;
-    composite.fullWidthPx.value = fullWidth;
+    composite.fullWidthPx.value = sensorPixels;
     composite.dofEnabled.value = view.depthOfField;
     composite.focusGradientPerM.value = focusModel.gradientPerM;
     composite.imageDistanceMm.value = focusModel.imageDistanceMm;
@@ -661,7 +926,7 @@ export class SimulatorRenderer {
         clamp(1 + (50 - lens.focalMm) / 150, 0.75, 1.25) +
       extraVignette;
     for (const material of [this.compositeMaterial, this.traceCompositeMaterial]) {
-      material.uniforms.noiseResolution.value.set(fullWidth, fullHeight);
+      material.uniforms.noiseResolution.value.set(sensorPixels, this.tile?.fullHeight ?? fullHeight);
       material.uniforms.noiseSeed.value = this.noiseSeed;
       material.uniforms.shotVariance.value = this.noise.shotVariance;
       material.uniforms.readVariance.value = this.noise.readVariance;
@@ -670,9 +935,9 @@ export class SimulatorRenderer {
 
   private readonly resize = () => {
     if (this.disposed || this.lost) return;
-    const width = Math.max(1, Math.round(this.host.clientWidth));
-    const height = Math.max(1, Math.round(this.host.clientHeight));
-    this.pixelRatio = qualityPixelRatio(this.quality, window.devicePixelRatio);
+    const width = this.outputSize?.width ?? Math.max(1, Math.round(this.host.clientWidth));
+    const height = this.outputSize?.height ?? Math.max(1, Math.round(this.host.clientHeight));
+    this.pixelRatio = this.outputSize ? 1 : qualityPixelRatio(this.quality, window.devicePixelRatio);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(width, height);
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -686,6 +951,7 @@ export class SimulatorRenderer {
     }
     this.host.dataset.resolutionScale = String(RENDER_QUALITY[this.quality].resolutionScale);
     this.traceDirty = true;
+    this.outputDirty = true;
     this.updateUniforms({
       focusSound: false,
       renderMode: this.traceRequested ? 'pathtraced' : 'realtime',
@@ -720,6 +986,13 @@ export class SimulatorRenderer {
     this.foregroundTarget = new THREE.WebGLRenderTarget(this.halfWidth, this.halfHeight, half);
     const quarterWidth = Math.max(1, Math.ceil(this.halfWidth / 2));
     const quarterHeight = Math.max(1, Math.ceil(this.halfHeight / 2));
+    // Reserve a leading partial block for tiles and keep every mip level
+    // exactly divisible by two so that neighbouring crops sample identically.
+    const block = 2 ** FILL_LEVELS;
+    const aligned = (size: number) => (Math.ceil(size / block) + (this.outputSize ? 1 : 0)) * block;
+    this.fillTarget = new THREE.WebGLRenderTarget(aligned(quarterWidth), aligned(quarterHeight), {
+      ...half, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+    });
     // Strided dilation of the near radius keeps wide foreground kernels reachable.
     this.nearRadiusWideTarget = new THREE.WebGLRenderTarget(quarterWidth, quarterHeight, half);
     this.prefilterTargets = Array.from({ length: PREFILTER_LEVELS * 2 }, (_, index) => {
@@ -747,6 +1020,7 @@ export class SimulatorRenderer {
     this.sunlightTarget?.dispose();
     this.sunlightTarget = null;
     this.sceneTarget?.dispose();
+    this.fillTarget?.dispose(); this.fillTarget = null;
     this.halfColorTarget?.dispose();
     this.cocTarget?.dispose();
     this.blurTarget?.dispose();
@@ -766,16 +1040,117 @@ export class SimulatorRenderer {
 
   setFrameObserver(observer: typeof this.frameObserver) {
     this.frameObserver = observer;
-    if (observer) this.invalidate();
+    if (observer) { this.outputDirty = true; this.invalidate(); }
+  }
+
+  private stopStack() {
+    this.stacking = false;
+    this.stackVersion++;
+    clearTimeout(this.stackTimer);
+    this.stackFrame = undefined;
+    this.stackRaw = undefined;
+  }
+
+  private async accumulate(version: number, view: ViewSettings) {
+    const active = () => version === this.stackVersion && !this.lost && !this.disposed && !this.paused;
+    const { bufferWidth: width, bufferHeight: height } = this;
+    if (width * height > 8_000_000) {
+      this.reportTrace('多帧取景超出显存预算，请降低画质');
+      return;
+    }
+    const { createStack } = await import('../photography/stack');
+    if (!active()) return;
+    const samples = exposureSamples(view.motionTime, this.shutter);
+    const count = samples.length;
+    const canvas = this.renderer.domElement;
+    for (const cpu of [false, true]) {
+      const stack = await createStack(width, height, cpu);
+      let linear: Float32Array | undefined;
+      try {
+        for (let i = 0; i < count; i++) {
+          await new Promise(requestAnimationFrame);
+          if (!active()) return;
+          const {dx,dy,time} = samples[i];
+          const rotation = this.camera.quaternion.clone();
+          const matrix = this.camera.projectionMatrix;
+          const x = matrix.elements[8], y = matrix.elements[9];
+          try {
+            matrix.elements[8] += 2 * dx / width;
+            matrix.elements[9] += 2 * dy / height;
+            this.camera.projectionMatrixInverse.copy(matrix).invert();
+            if (time !== undefined) {
+              if (view.followMotion) this.camera.lookAt(new THREE.Vector3().copy(pendulumPosition(time)));
+              this.rig.apply({ ...view, motionTime: time });
+              this.renderer.shadowMap.needsUpdate = true;
+            }
+            this.renderFrame(true);
+            if (view.raw) linear = this.linearFrame(linear,count);
+          } finally {
+            this.camera.quaternion.copy(rotation);
+            this.camera.updateMatrixWorld();
+            matrix.elements[8] = x;
+            matrix.elements[9] = y;
+            this.camera.projectionMatrixInverse.copy(matrix).invert();
+            if (this.rig.apply(view)) this.renderer.shadowMap.needsUpdate = true;
+          }
+          await stack.add(canvas);
+          if (!active()) return;
+          this.reportTrace(stack.name + ' · 多帧合成 ' + (i + 1) + ' / ' + count);
+        }
+        const pixels = await stack.finish();
+        if (!active()) return;
+        const result = Object.assign(document.createElement('canvas'), { width, height });
+        result.getContext('2d')!.putImageData(pixels, 0, 0);
+        const texture = new THREE.CanvasTexture(result);
+        texture.generateMipmaps = false;
+        texture.minFilter = THREE.LinearFilter;
+        const copy = new THREE.ShaderMaterial({
+          uniforms: { image: { value: texture } },
+          vertexShader: 'varying vec2 vUv; void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
+          fragmentShader: 'uniform sampler2D image; varying vec2 vUv; void main(){gl_FragColor=texture2D(image,vUv);}',
+          depthTest: false, depthWrite: false, toneMapped: false,
+        });
+        this.quad.material = copy;
+        this.renderer.setRenderTarget(null);
+        this.renderer.render(this.quadScene, this.quadCamera);
+        copy.dispose();
+        texture.dispose();
+        this.stackFrame = result;
+        this.stackRaw = linear;
+        this.stackName = stack.name + ' · ' + count + ' 帧';
+        this.host.dataset.renderMode = 'multiframe';
+        this.frameObserver?.(canvas);
+        this.reportTrace(this.stackName + ' · 合成完成');
+        return;
+      } catch {
+        if (!active()) return;
+        if (stack.name === 'CPU') {
+          this.renderFrame();
+          this.reportTrace('多帧合成失败，已使用实时预览');
+          return;
+        }
+      } finally { stack.dispose(); }
+    }
   }
 
   private invalidate() {
-    if (this.frame || this.disposed || this.lost) return;
+    this.stopStack();
+    this.stacking = !!this.stackView && !this.paused && !this.outputSize;
+    if (this.outputSize || this.frame || this.disposed || this.lost) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       if (this.disposed || this.lost || !this.sceneTarget) return;
       this.renderFrame();
-      this.frameObserver?.(this.renderer.domElement);
+      if (this.stackView && !this.paused) {
+        const view = this.stackView, version = this.stackVersion;
+        this.stackTimer = setTimeout(() => {
+          void this.accumulate(version, view).catch(() => {
+            if (version === this.stackVersion) this.reportTrace('多帧合成不可用，已使用实时预览');
+          }).finally(() => {
+            if (version === this.stackVersion) this.stacking = false;
+          });
+        }, 220);
+      }
     });
   }
 
@@ -783,7 +1158,10 @@ export class SimulatorRenderer {
     this.quad.material = material;
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.quadScene, this.quadCamera);
-    if (this.quality !== 'fine') return;
+    this.outputDirty = false;
+    // Offline supersampling already integrates pixel coverage. Avoid blurring
+    // every subpixel exposure before the stack is averaged.
+    if (this.quality !== 'fine' || (this.outputSize && (!this.traceRequested || this.finalSample >= 32))) return;
 
     // FXAA works in display space, after exposure, depth of field and tone mapping.
     // Keep it out of the linear radiance history and the depth/colour guides.
@@ -799,10 +1177,10 @@ export class SimulatorRenderer {
     this.renderer.render(this.quadScene, this.quadCamera);
   }
 
-  private renderFrame() {
+  private renderFrame(intermediate = false) {
     const sceneTarget = this.sceneTarget;
     if (!sceneTarget) return;
-    if (this.traceRequested && this.traceSupported && this.pathPreview && performance.now() - this.lastTraceUpdate > 250) {
+    if (!this.paused && this.traceRequested && this.traceSupported && this.pathPreview && performance.now() - this.lastTraceUpdate > 250) {
       try {
         if (this.traceDirty) {
           this.pathPreview.update(this.camera, this.lens, this.dofEnabled, this.sensor?.heightMm ?? 24);
@@ -816,16 +1194,22 @@ export class SimulatorRenderer {
           this.traceDirty = false;
         }
         this.renderer.setRenderTarget(null);
-        const { samples, texture } = this.pathPreview.render(sceneTarget.depthTexture!, sceneTarget.texture);
-        this.traceCompositeMaterial.uniforms.tColor.value = texture ?? sceneTarget.texture;
-        this.present(this.traceCompositeMaterial);
+        const { samples, texture, changed } = this.pathPreview.render(sceneTarget.depthTexture!, sceneTarget.texture, this.finalSample);
+        // Tiles accumulate offscreen. Only a new complete sample or a display
+        // change needs composition, FXAA and a CPU histogram readback.
+        const publish = changed !== false || this.outputDirty || this.host.dataset.renderMode !== 'pathtraced';
+        if (publish) {
+          this.traceCompositeMaterial.uniforms.tColor.value = texture ?? sceneTarget.texture;
+          this.present(this.traceCompositeMaterial);
+        }
         this.host.dataset.renderMode = 'pathtraced';
         this.host.dataset.pathSamples = String(samples);
         this.host.dataset.pathDenoised = String(!!texture);
-        const limit = this.quality === 'fine' ? 512 : this.quality === 'balanced' ? 256 : 128;
-        this.reportTrace(samples === 0 ? '光追准备中…' : `光追 · ${samples} / ${limit} 次采样 · 已降噪${samples < limit ? ' · 静止后逐步清晰' : ''}`);
+        const limit = this.finalSample || (this.quality === 'fine' ? 512 : this.quality === 'balanced' ? 256 : 128);
+        if (!this.outputSize) this.reportTrace(samples === 0 ? '光追准备中…' : `光追 · ${samples} / ${limit} 次采样 · 已降噪${samples < limit ? ' · 静止后逐步清晰' : ''}`);
         this.onStatus('ready');
         if (samples < limit) this.invalidate();
+        if (publish) this.frameObserver?.(this.renderer.domElement);
         return;
       } catch (error) {
         this.pathPreview.dispose(); this.pathPreview = null;
@@ -841,12 +1225,12 @@ export class SimulatorRenderer {
 
     this.renderSunlight();
     if (this.dofEnabled) {
-      this.quad.material = this.downsampleMaterial;
-      this.renderer.setRenderTarget(this.halfColorTarget);
-      this.renderer.render(this.quadScene, this.quadCamera);
-
       this.quad.material = this.cocMaterial;
       this.renderer.setRenderTarget(this.cocTarget);
+      this.renderer.render(this.quadScene, this.quadCamera);
+
+      this.quad.material = this.downsampleMaterial;
+      this.renderer.setRenderTarget(this.halfColorTarget);
       this.renderer.render(this.quadScene, this.quadCamera);
 
       this.quad.material = this.nearRadiusMaterial;
@@ -883,11 +1267,57 @@ export class SimulatorRenderer {
       this.quad.material = this.bokehMaterial;
       this.renderer.setRenderTarget(this.blurTarget);
       this.renderer.render(this.quadScene, this.quadCamera);
+      if (!this.lens.annular) {
+        this.resolveDefocus(this.blurTarget!, false);
+        this.resolveDefocus(this.foregroundTarget!, true);
+      }
+      this.renderer.setRenderTarget(this.blurTarget);
+      const clear = this.renderer.autoClear;
+      try {
+        this.renderer.autoClear = false;
+        this.highlights.material.uniforms.layer.value = 1;
+        this.renderer.render(this.highlights.scene,this.quadCamera);
+        this.renderer.setRenderTarget(this.foregroundTarget);
+        this.highlights.material.uniforms.layer.value = -1;
+        this.renderer.render(this.highlights.scene,this.quadCamera);
+      } finally { this.renderer.autoClear = clear; }
+      this.quad.material = this.fillMaterial;
+      this.renderer.setRenderTarget(this.fillTarget);
+      this.renderer.render(this.quadScene, this.quadCamera);
+      this.quad.material = this.behindMaterial;
+      this.renderer.setRenderTarget(this.halfColorTarget);
+      this.renderer.render(this.quadScene, this.quadCamera);
     }
 
     this.present(this.compositeMaterial);
+    if (intermediate) return;
     this.onStatus('ready');
-    if (this.traceRequested && this.traceSupported && this.pathPreview) this.invalidate();
+    this.frameObserver?.(this.renderer.domElement);
+    // While waiting for the camera to settle, another frame is only needed
+    // when input arrives or tracing can resume.
+    if (!this.paused && this.traceRequested && this.traceSupported && this.pathPreview) {
+      clearTimeout(this.traceWake);
+      this.traceWake = setTimeout(() => this.invalidate(), Math.max(1, 251 + this.lastTraceUpdate - performance.now()));
+    }
+  }
+
+  /** Reuse the consumed horizontal dilation buffer before scattering lights. */
+  private resolveDefocus(target: THREE.WebGLRenderTarget, foreground: boolean) {
+    const pass = this.resolveMaterial.uniforms;
+    pass.tCoc.value = this.cocTarget!.texture;
+    pass.tNearRadius.value = this.nearRadiusTarget!.texture;
+    pass.tNearRadiusWide.value = this.nearRadiusWideTarget!.texture;
+    pass.maxRadius.value = this.bokehMaterial.uniforms.maxRadius.value;
+    pass.foreground.value = foreground;
+    this.quad.material = this.resolveMaterial;
+    pass.tInput.value = target.texture;
+    pass.axis.value.set(1 / this.halfWidth, 0);
+    this.renderer.setRenderTarget(this.nearRadiusXTarget);
+    this.renderer.render(this.quadScene, this.quadCamera);
+    pass.tInput.value = this.nearRadiusXTarget!.texture;
+    pass.axis.value.set(0, 1 / this.halfHeight);
+    this.renderer.setRenderTarget(target);
+    this.renderer.render(this.quadScene, this.quadCamera);
   }
 
   /** Build far-only and near-only prefiltered levels for wide bokeh gathers. */
@@ -924,25 +1354,43 @@ export class SimulatorRenderer {
     this.onTraceStatus(message);
   }
 
+  private cancelTraceBuild() {
+    clearTimeout(this.traceWake);
+    this.traceBuild?.abort();
+    this.traceBuild = null;
+  }
+
   private async preparePathTracing() {
-    if (this.pathPreview || this.tracePreparing || this.disposed) return;
-    this.tracePreparing = true;
+    if (this.paused || this.pathPreview || this.traceBuild || this.disposed || this.lost) return;
+    const build = new AbortController();
+    this.traceBuild = build;
+    const { signal } = build;
     this.reportTrace('准备光追场景…');
+    let preview: PathTracingPreview | undefined;
     try {
       const { PathTracingPreview } = await import('./pathTracing');
-      if (this.disposed || !this.traceRequested || !this.traceSupported || this.lost) return;
-      // Let the progress label paint before constructing the BVH and texture atlas.
+      if (signal.aborted) return;
       await new Promise(resolve => setTimeout(resolve, 30));
-      if (this.disposed || !this.traceRequested || !this.traceSupported || this.lost) return;
-      this.pathPreview = new PathTracingPreview(this.renderer, this.world, this.camera);
+      if (signal.aborted) return;
+      preview = new PathTracingPreview(this.renderer, this.world, this.camera, signal, fraction => {
+        if (!signal.aborted) this.reportTrace(`构建光追加速结构 · ${Math.round(100 * fraction)}%`);
+      });
+      await preview.ready;
+      if (signal.aborted) return;
+      this.pathPreview = preview;
+      preview = undefined;
       this.traceDirty = true;
+      this.outputDirty = true;
       this.invalidate();
     } catch (error) {
-      if (!this.disposed) {
+      if (!signal.aborted) {
         this.traceFailed = true;
         this.reportTrace(`光追暂不可用，已使用实时预览：${error instanceof Error ? error.message : '设备不支持'}`);
       }
-    } finally { this.tracePreparing = false; }
+    } finally {
+      preview?.dispose();
+      if (this.traceBuild === build) this.traceBuild = null;
+    }
   }
 
   private renderSunlight() {
@@ -1034,6 +1482,8 @@ export class SimulatorRenderer {
   }
 
   replacePortrait(actor: THREE.Group) {
+    this.cancelTraceBuild();
+    this.renderer.shadowMap.needsUpdate = true;
     const previous = this.world.scene.getObjectByName('outdoor-portrait-model');
     this.pathPreview?.dispose();
     this.pathPreview = null;
@@ -1079,12 +1529,13 @@ export class SimulatorRenderer {
             (this.sensor?.widthMm ?? 36) / 2,
             (this.sensor?.heightMm ?? 24) / 2,
           ) };
+          shader.uniforms.uSensorRect = {value:this.sensorRect};
           shader.uniforms.uNear = { value: this.camera.near };
           shader.uniforms.uFar = { value: this.camera.far };
           compiled.add(shader.uniforms);
           this.fisheyeUniforms.push(shader.uniforms);
           shader.vertexShader =
-            'uniform bool uFisheye;\n' +
+            'uniform bool uFisheye; uniform vec4 uSensorRect;\n' +
             'uniform float uFocalMm;\n' +
             'uniform vec2 uHalfSensorMm;\n' +
             'uniform float uNear;\n' +
@@ -1138,19 +1589,31 @@ export class SimulatorRenderer {
   private readonly contextLost = (event: Event) => {
     event.preventDefault();
     this.lost = true;
+    this.stopStack();
+    this.cancelTraceBuild();
+    this.pathPreview?.dispose();
+    this.pathPreview = null;
+    this.disposeTargets();
     this.onStatus('lost');
   };
 
   private readonly contextRestored = () => {
     this.lost = false;
-    this.pathPreview?.dispose(); this.pathPreview = null; this.traceFailed = false;
-    if (this.traceRequested && this.traceSupported) void this.preparePathTracing();
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
+    // Do not repeat the same expensive workload immediately after a GPU reset.
+    this.traceFailed = this.traceRequested;
+    if (this.traceFailed) this.reportTrace('显卡已恢复，暂用实时预览。切换到实时再选光追可重试。');
     this.rebuildTargets(this.bufferWidth, this.bufferHeight);
     this.resize();
   };
 
   dispose() {
     this.disposed = true;
+    this.stopStack();
+    this.cancelTraceBuild();
     delete this.host.dataset.character;
     delete this.host.dataset.stance;
     cancelAnimationFrame(this.frame);
@@ -1161,9 +1624,14 @@ export class SimulatorRenderer {
     this.pathPreview = null;
     this.world.dispose();
     this.disposeTargets();
+    this.highlights.material.dispose();
+    this.highlights.geometry.dispose();
     this.downsampleMaterial.dispose();
     this.cocMaterial.dispose();
     this.bokehMaterial.dispose();
+    this.fillMaterial.dispose();
+    this.behindMaterial.dispose();
+    this.resolveMaterial.dispose();
     this.nearRadiusMaterial.dispose(); this.prefilterMaterial.dispose(); this.foregroundMaterial.dispose();
     this.compositeMaterial.dispose();
     this.edgeFilter.dispose();
@@ -1171,6 +1639,7 @@ export class SimulatorRenderer {
     this.sunlightMaterial?.dispose();
     this.quad.geometry.dispose();
     this.renderer.dispose();
+    if (this.outputSize) this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
   }
 }

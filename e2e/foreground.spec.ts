@@ -88,7 +88,19 @@ test('near bokeh spreads over sharp background, reconstructs the inside edge and
         sensorWidthMm: 36, fullWidthPx: w * 2, diffractionMm: 0, dofEnabled: true,
         vignetteAmount: 0, grainAmount: 0, grainSeed: 0, sunlightEnabled: false,
       }, output);
-      return { results, occluded, sharp: read(output, w - 2) };
+      const sharp = read(output, w - 2);
+      // A one-pixel slit through an in-focus red silhouette. Its half-res
+      // block and all adjoining blocks retain only the nearest red surface.
+      const slit = w - 6;
+      for (let y = 0; y < h * 2; y++) {
+        const i = (y * 2 * w + slit) * 4;
+        depth.image.data[i] = encodedDepth(3);
+        fullColor.image.data.set([0, 1, 0, 1], i);
+      }
+      depth.needsUpdate = fullColor.needsUpdate = true;
+      renderer.render(scene, camera);
+      return { results, occluded, sharp, gap: read(output, slit), neighbor: read(output, slit + 1),
+        boundary: read(output, w) };
     } finally {
       targets.forEach(t => t.dispose()); textures.forEach(t => t.dispose()); materials.forEach(m => m.dispose());
       geometry.dispose(); renderer.dispose();
@@ -103,6 +115,14 @@ test('near bokeh spreads over sharp background, reconstructs the inside edge and
     expect(frame.far[2]).toBeCloseTo(1, 5);
     expect([...frame.outside, ...frame.inside, ...frame.far].every(Number.isFinite)).toBe(true);
   }
+  // The gap and boundary should use the blue blurred layer, without
+  // copying either the red silhouette or the green unfiltered input.
+  for (const pixel of [result.gap, result.boundary]) {
+    expect(pixel[0]).toBeCloseTo(0, 5);
+    expect(pixel[1]).toBeCloseTo(0, 5);
+    expect(pixel[2]).toBeCloseTo(1, 5);
+  }
+  expect(result.neighbor[0]).toBeCloseTo(1, 5);
   expect(result.occluded[3]).toBe(0);
   expect(result.sharp[0]).toBeCloseTo(1, 5);
   expect(result.sharp[2]).toBeCloseTo(0, 5);
@@ -143,12 +163,16 @@ test('refocusing preserves lit foreground radiance and opaque coverage with wide
       return Array.from(pixel, v => THREE.DataUtils.fromHalfFloat(v));
     };
     try {
-      return [1, 4, 8, 1].map(focusDistanceM => {
+      return [1, 4, 8, 1, 8].map((focusDistanceM, shot) => {
+        // Place the original edge immediately to the right of the centre
+        // for the final shot. The fill below a soft red edge should be blue.
+        if (shot === 4) front.position.x = -.069;
         sim.update({ ...DEFAULT_PARAMETERS, focalLengthMm: 135, aperture: 1.8, focusDistanceM,
           pose: { x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0 },
         }, SENSORS[0], getLens('prime-135'), { quality: 'fine', depthOfField: true, renderMode: 'realtime' });
         sim.renderFrame();
         return { lit: read(sim.sceneTarget), layer: read(sim.foregroundTarget),
+          fill: read(sim.halfColorTarget),
           wide: read(sim.nearRadiusWideTarget)[0], error: sim.renderer.getContext().getError() };
       });
     } finally { sim.dispose(); host.remove(); }
@@ -163,4 +187,8 @@ test('refocusing preserves lit foreground radiance and opaque coverage with wide
     expect(frame.layer[0] / frame.layer[3]).toBeCloseTo(frame.lit[0], 2);
   }
   expect(frames[3].layer[3]).toBe(0);
+  const edge = frames[4];
+  expect(edge.layer[3]).toBeGreaterThan(.25);
+  expect(edge.layer[3]).toBeLessThan(.75);
+  expect(edge.fill[2]).toBeGreaterThan(4 * edge.fill[0]);
 });

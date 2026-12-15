@@ -1,5 +1,6 @@
 // Build indexed portrait meshes offline. The browser never parses archives,
 // FBX morph targets, embedded images or duplicate expression passes.
+import { featherAtlas } from './robin-feathers.mjs';
 import { rigInputs, skinPortrait } from './portrait-skin.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
@@ -39,12 +40,12 @@ function prepare(id, folder) {
     return;
   }
   const path = source + '/' + file;
-  const inputs = id === 'robin' ? [path] : [path, import.meta.filename, ...rigInputs];
+  const inputs = id === 'robin' ? [path, import.meta.filename, 'scripts/robin-feathers.mjs'] : [path, import.meta.filename, ...rigInputs];
   if (id !== 'chisa') inputs.push(...readdirSync(base + '/textures').map(f => base + '/textures/' + f));
   if (existsSync(output) && inputs.every(f => statSync(f).mtimeMs < statSync(output).mtimeMs)) {
     const data = readFileSync(output);
     const { groups, bones } = JSON.parse(data.toString('utf8', 4, data.readUInt32LE()));
-    if ((id === 'robin' || bones) && groups.every(g => existsSync(out + '/' + g.map))) return;
+    if ((id === 'robin' ? groups.some(g => g.feathers) : bones) && groups.every(g => existsSync(out + '/' + g.map))) return;
   }
   console.log('Preparing', id);
   mkdirSync(out, { recursive: true });
@@ -60,6 +61,7 @@ function prepare(id, folder) {
     mixer.setTime(0.35);
   }
   model.updateMatrixWorld(true);
+  const tint = id === 'robin' ? featherAtlas(base, out) : null;
   const parts = new Map();
   const p = new T.Vector3();
   const eyes = new T.Box3(), bounds = new T.Box3();
@@ -70,7 +72,7 @@ function prepare(id, folder) {
       if (!mesh.isSkinnedMesh) return;
       mesh.skeleton.update();
       const generator = new StaticGeometryGenerator(mesh);
-      generator.attributes = ['position', 'normal', 'uv'];
+      generator.attributes = ['position', 'normal', 'uv', 'uv1'];
       geo = generator.generate();
       geo.groups = mesh.geometry.groups;
     } else geo.applyMatrix4(mesh.matrixWorld);
@@ -95,15 +97,19 @@ function prepare(id, folder) {
           : i < 8 || i === 21 || i === 22 ? 'skin' : i < 18 ? 'hair' : 'cloth';
         map = i < 7 ? '颜.png' : i >= 15 && i < 18 ? '髮.png' : '体.png';
       }
+      const feathers = id === 'robin' && ['robin_feather', 'robin_wings'].includes(mesh.name);
+      if (feathers) map = 'barbs.png';
       const key = kind + map;
-      if (!parts.has(key)) parts.set(key, { kind, map, values: [] });
+      if (!parts.has(key)) parts.set(key, { kind, map, feathers, values: [] });
       const { values } = parts.get(key);
       const attached = /帽子|发卡|头饰|头带|头花|头巾|earrings|bandage|Hairpin|Down_Ear/.test(mesh.name);
       for (let j = start; j < start + count; j++) {
         p.fromBufferAttribute(position, j);
         bounds.expandByPoint(p);
         if (kind === 'eye') eyes.expandByPoint(p);
-        values.push(...p, normal.getX(j), normal.getY(j), normal.getZ(j), uv.getX(j), uv.getY(j), +attached);
+        const coords = feathers ? geo.attributes.uv1 : uv;
+        const tag = feathers ? tint(uv.getX(j),uv.getY(j)) : +attached;
+        values.push(...p, normal.getX(j), normal.getY(j), normal.getZ(j), coords.getX(j), coords.getY(j), tag);
       }
     }
   });
@@ -113,21 +119,25 @@ function prepare(id, folder) {
   const scale = (id === 'robin' ? 0.13 : 1.57552) / (center.y - bounds.min.y);
   const groups = [], positions = [], normals = [], uvs = [], head = [];
   const copied = new Map();
-  for (const { kind, map, values } of parts.values()) {
-    if (!copied.has(map)) {
+  for (const { kind, map, values, feathers } of parts.values()) {
+    if (!feathers && !copied.has(map)) {
       const name = copied.size + '.png';
       writeFileSync(out + '/' + name, id === 'chisa' ? extract('Textures/' + map) : readFileSync(base + '/textures/' + map));
       copied.set(map, name);
     }
-    groups.push({ kind, map: copied.get(map), start: head.length, count: values.length / 9 });
+    groups.push({ kind, ...(feathers ? { feathers: true, map } : { map: copied.get(map) }), start: head.length, count: values.length / 9 });
     for (let j = 0; j < values.length; j += 9) {
       p.fromArray(values, j).sub(center).multiplyScalar(scale);
       positions.push(...p);
       normals.push(values[j+3], values[j+4], values[j+5]);
       uvs.push(values[j+6], values[j+7]);
+      // A static bird needs no head weights. Float32 stores RGB24 exactly.
+      if (id === 'robin') {
+        head.push(feathers ? values[j+8] : 0xffffff);
+        continue;
+      }
       const rigid = values[j+8] || kind === 'eye' || kind === 'skin';
-      const weight = id === 'robin' ? T.MathUtils.smoothstep(p.y, -0.045, -0.01)
-        : kind === 'hair' ? T.MathUtils.smoothstep(p.y, -0.6, -0.12)
+      const weight = kind === 'hair' ? T.MathUtils.smoothstep(p.y, -0.6, -0.12)
         : T.MathUtils.smoothstep(p.y, -0.13, -0.052) * (1 - T.MathUtils.smoothstep(Math.abs(p.x), 0.09, 0.14));
       head.push(rigid ? 1 : weight);
     }

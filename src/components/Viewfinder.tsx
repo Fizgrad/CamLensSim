@@ -1,9 +1,13 @@
+import { CameraMenu, useDisplay } from './CameraMenu';
+import { PhotoDesk } from './PhotoDesk';
+import { ShootingTools } from './ShootingTools';
+import type { Setup } from '../photography/album';
 import type { PortraitFrame } from '../domain/portraitFraming';
 import type { Vec3 } from '../domain/types';
 import { disposeScene } from '../scenes/modeling';
 import { robinUrl, type Character, type Stance } from '../scenes/portraitOptions';
 import { ViewfinderMeters } from './ViewfinderMeters';
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { useCameraControls } from '../controls/useCameraControls';
 import { formatAperture } from '../optics/calculate';
 import { getLens, getSensor, minFocusMeters } from '../data/equipment';
@@ -27,16 +31,17 @@ export interface PortraitControls {
   frame: (mode: PortraitFrame) => void;
 }
 
-export function Viewfinder({ sceneId, character, stance, onShoulder, portraitControls }: {
+export function Viewfinder({ sceneId, character, stance, onShoulder, portraitControls, onRestore }: {
+  onRestore: (setup: Setup) => void;
   portraitControls: Ref<PortraitControls>;
   sceneId: string; character: Character | undefined; stance: Stance; onShoulder: (point?: Vec3) => void;
 }) {
   const [subjectStatus, setSubjectStatus] = useState('');
   const [portraitNotice, setPortraitNotice] = useState('');
-  const {
-    state: { parameters, view },
-    dispatch,
-  } = useSimulator();
+  const { state, dispatch } = useSimulator();
+  const { parameters } = state;
+  const {display,change} = useDisplay();
+  const view = useMemo(() => ({...state.view,raw:display.raw}),[state.view,display.raw]);
   const sensor = getSensor(parameters.sensorId);
   const lens = getLens(parameters.lensId);
   const host = useRef<HTMLDivElement>(null);
@@ -49,7 +54,7 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
   const [focusPoint, setFocusPoint] = useState<{ x: number; y: number } | null>(null);
   const [idle, setIdle] = useState(false);
   const [immersive, setImmersive] = useState(false);
-  const [meters, setMeters] = useState(false);
+  const meters = display.meters;
   const samples = traceStatus.match(/(\d+) \/ (\d+)/);
   useEffect(() => {
     if (!immersive) return;
@@ -62,7 +67,7 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
     wake();
     window.addEventListener('pointermove', wake);
     window.addEventListener('pointerdown', wake);
-    const exit = (event: KeyboardEvent) => { if (event.key === 'Escape') setImmersive(false); };
+    const exit = (event: KeyboardEvent) => { if (event.key === 'Escape' && !document.querySelector('dialog[open]')) setImmersive(false); };
     window.addEventListener('keydown', exit);
     return () => {
       clearTimeout(timer);
@@ -93,13 +98,14 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
       .then(async ({ SimulatorRenderer: Renderer }) => {
         if (cancelled || !host.current) return;
         let actor, robin;
-        if (sceneId === 'animal' && robinUrl && !engine.current) {
+        if (sceneId === 'animal' && !engine.current) {
           try {
             const { perchedRobin } = await import('../scenes/perchedRobin');
             if (cancelled) return;
             robin = await perchedRobin(robinUrl, getScene(sceneId).defaultFocusPoint);
           } catch (error) {
             console.warn('Using procedural robin', error);
+            if (!cancelled) setSubjectStatus('知更鸟模型加载失败，已显示简化模型');
           }
           if (cancelled || !host.current) {
             if (robin) disposeScene(robin);
@@ -248,11 +254,11 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
   };
 
   return (
-    <div data-idle={idle} className={`viewfinder-module${immersive ? " immersive" : ""}`}>
+    <div data-info={display.info} data-idle={idle} className={`viewfinder-module${immersive ? " immersive" : ""}`}>
       <div className="viewer-toolbar">
         <div className="live-label">
           <span className={status === 'ready' ? 'status-dot' : 'status-dot muted'} />
-          <span>{view.renderMode === 'pathtraced' ? '光追取景' : '实时取景'}</span>
+          <span>{view.renderMode === 'pathtraced' ? '光追取景' : view.renderMode === 'multiframe' ? '多帧取景' : '实时取景'}</span>
           <span className="toolbar-divider" />
           <span className="toolbar-caption">
             {sensor.shortName} · {(sensor.widthMm / sensor.heightMm).toFixed(2)}:1
@@ -303,7 +309,8 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
             <span>复位</span>
           </button>
           <button className="tool-button" aria-label="测光辅助" title="直方图、俯仰角与曝光标尺"
-            aria-pressed={meters} onClick={() => setMeters(!meters)}><Icon name="meter" size={16} /><span>测光</span></button>
+            aria-pressed={meters} onClick={() => change({meters:!meters})}><Icon name="meter" size={16} /><span>测光</span></button>
+          <CameraMenu display={display} change={change} />
           <button className="tool-button" aria-label="沉浸取景" title="沉浸取景 · Esc 退出"
             aria-pressed={immersive} onClick={() => setImmersive(!immersive)}>
             <Icon name={immersive ? 'close' : 'expand'} size={17} />
@@ -318,6 +325,8 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
         >
           <div
             className="canvas-host"
+            style={{filter:display.brightness || display.contrast
+              ? `brightness(${1+display.brightness*.09}) contrast(${1+display.contrast*.08})` : undefined}}
             ref={host}
             data-testid="canvas-host"
             data-status={status}
@@ -396,7 +405,7 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
           </div>
           <div className="frame-label">
             <span className="frame-dot" />
-            {view.depthOfField ? 'DOF ON' : 'DOF OFF'}
+            {view.depthOfField ? 'DOF ON' : 'DOF OFF'}{display.raw && ' · RAW+PNG'}
             <span className="frame-mode">{parameters.constantExposure ? 'CE' : 'EV'}</span>
           </div>
           {traceStatus && <div className="trace-status" role="status"
@@ -404,7 +413,7 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
             {traceStatus}
             {samples && <progress value={Number(samples[1])} max={Number(samples[2])} />}
           </div>}
-          {meters && status === 'ready' && engine.current && <ViewfinderMeters renderer={engine.current} />}
+          {(meters || display.zebra > 0) && status === 'ready' && engine.current && <ViewfinderMeters renderer={engine.current} meters={meters} zebra={display.zebra} />}
           <div className="center-focus" aria-hidden="true">
             +
           </div>
@@ -434,12 +443,25 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
           </div>
         </div>
       </div>
+      <PhotoDesk shutterSound={display.shutterSound} setup={{state:{...state,view},character: character?.id,stance: stance.id}} engine={engine} restore={onRestore}
+        ready={status === 'ready' && (sceneId !== 'portrait' || !subjectStatus)}>
+        <ShootingTools key={sceneId} engine={engine} portrait={mm => {
+          const next = getLens('prime-' + mm);
+          const actor = subject.current;
+          if (!actor || !engine.current) return;
+          const result = engine.current.framePortrait(actor, 'half', { ...parameters, focalLengthMm:mm,
+            shiftX:0, shiftY:0, tiltDeg:0 }, sensor, next, getScene(sceneId).poseLimits);
+          if (!result) { setPortraitNotice('这个焦段无法在此场景完成半身构图'); return; }
+          dispatch({ type:'parameters', patch:{ lensId: next.id, focalLengthMm:mm } });
+          dispatch({ type:'pose', ...result });
+        }} />
+      </PhotoDesk>
       <div className="viewer-bottom">
         <span>
           <Icon name="move" size={14} />
           {view.touchControls
             ? '左摇杆移动 · 右摇杆转向 · 点按对焦'
-            : 'WASD 移动 · J/K 转向 · 拖拽环视 · 滚轮推拉'}
+            : 'WASD 移动 · J/K 转向 · 拖拽环视 · 滚轮推拉 · 回车拍照'}
         </span>
         <span className="camera-hud" data-testid="camera-pose" data-x={pose.x.toFixed(3)} data-y={pose.y.toFixed(3)} data-z={pose.z.toFixed(3)} data-yaw={pose.yawDeg.toFixed(3)} data-pitch={pose.pitchDeg.toFixed(3)}>
           {poseLabel}

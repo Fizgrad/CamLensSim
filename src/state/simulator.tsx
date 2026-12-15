@@ -1,3 +1,4 @@
+import { pendulumPosition } from '../photography/sampling';
 import { createContext, useCallback, useContext, useReducer, useRef, type ReactNode } from 'react';
 import { playFocusSound } from '../audio/focusSound';
 import {
@@ -32,6 +33,7 @@ export interface SimulatorState {
 type ParameterPatch = Partial<Omit<CameraParameters, 'pose' | 'focusPoint'>>;
 
 export type SimulatorAction =
+  | { type: 'restore'; state: SimulatorState }
   | { type: 'parameters'; patch: ParameterPatch }
   | { type: 'formatComparison'; enabled: boolean }
   | { type: 'pose'; patch: Partial<CameraPose>; focusPoint?: Vec3 }
@@ -175,6 +177,13 @@ export function simulatorReducer(state: SimulatorState, action: SimulatorAction)
   const scene = getScene(state.sceneId);
   const limits = scene.poseLimits;
   switch (action.type) {
+    case 'restore': {
+      const saved = action.state;
+      const target = getScene(saved.sceneId);
+      return { ...saved, sceneId: target.id,
+        parameters: constrain(saved.parameters, p, target.poseLimits),
+        view: { ...saved.view, touchControls: state.view.touchControls, focusSound: state.view.focusSound } };
+    }
     case 'reset':
       return {
         sceneId: state.sceneId,
@@ -199,7 +208,7 @@ export function simulatorReducer(state: SimulatorState, action: SimulatorAction)
         p,
         nextScene.poseLimits,
       );
-      return { ...state, sceneId: nextScene.id, parameters, view: { ...state.view } };
+      return { ...state, sceneId: nextScene.id, parameters, view: { ...state.view, motionTime: undefined, followMotion: false } };
     }
     case 'formatComparison': {
       if (!action.enabled) return { ...state, formatComparison: false };
@@ -209,8 +218,18 @@ export function simulatorReducer(state: SimulatorState, action: SimulatorAction)
       return { ...state, formatComparison: true,
         parameters: constrain({ ...p, lensId: 'custom' }, p, limits) };
     }
-    case 'view':
-      return { ...state, view: { ...state.view, ...action.patch } };
+    case 'view': {
+      const view = { ...state.view, ...action.patch };
+      if (view.followMotion && view.motionTime !== undefined &&
+        (action.patch.followMotion || action.patch.motionTime !== undefined)) {
+        const focusPoint = pendulumPosition(view.motionTime);
+        const dx = focusPoint.x - p.pose.x, dz = p.pose.z - focusPoint.z;
+        const pose = clampPose({ ...p.pose, yawDeg: -Math.atan2(dx,dz)*180/Math.PI,
+          pitchDeg: Math.atan2(focusPoint.y - p.pose.y, Math.hypot(dx,dz))*180/Math.PI }, limits);
+        return { ...state, view, parameters: settle({ ...p, pose, focusTracking:true, focusPoint }, p, limits) };
+      }
+      return { ...state, view };
+    }
     case 'pose': {
       const pose = clampPose({ ...p.pose, ...action.patch }, limits);
       const next = { ...p, pose };

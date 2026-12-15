@@ -7,13 +7,13 @@ import type { SceneDefinition } from './types';
 import { makeBroadleafTree, seededRandom } from './helpers';
 import { createModeling, disposeScene, leafGeometry } from './modeling';
 import { createRobin } from './robin';
-import { barkMaterial, foliageMaterial, leafSpray } from './botanical';
+import { barkMaterial, foliageMaterial, leafSpray, mossTuft } from './botanical';
 
 export const animalScene: SceneDefinition = {
   id: 'animal', name: '林间知更鸟', subtitle: 'WOODLAND ROBIN · CLEAR AFTERNOON 16:00',
   defaultPose: { x: 0, y: 2.13, z: 1.76, yawDeg: 0, pitchDeg: -2.4 },
   cameraNear: 0.04, cameraFar: 35,
-  poseLimits: { ...DEFAULT_POSE_LIMITS, minZ: -1.5, maxZ: 7 },
+  poseLimits: { ...DEFAULT_POSE_LIMITS, minZ: -1.5, maxZ: 18 },
   defaultFocusPoint: { x: 0.0262, y: 2.1226, z: 0.0331 },
   landmarks: [
     { id: 'eye', label: '近侧眼睛', position: { x: 0.0262, y: 2.1226, z: 0.0331 } },
@@ -41,14 +41,18 @@ export const animalScene: SceneDefinition = {
     // The crown of the perch meets the toe pads at world Y ≈ 1.988 m.
     const perchLift = 0.102;
     const perchRadius = (t: number) => (robin ? 0.029 : 0.022) * (1.25 - t * 0.55);
-    const branch = new THREE.TubeGeometry(branchCurve, 80, 0.037, 14, false);
+    const barkRadius = (t: number, angle: number) => perchRadius(t) *
+      (1 + .052 * Math.cos(angle * 7 + t * 35) + .033 * Math.sin(t * 215 + angle * 3)
+        + .019 * Math.sin(angle * 13 + t * 63));
+    const branch = new THREE.TubeGeometry(branchCurve, 160, .037, 36, false);
     const bp = branch.attributes.position;
     for (let i = 0; i < bp.count; i++) {
       const t = branch.attributes.uv.getX(i);
       const center = branchCurve.getPointAt(t);
       const angle = branch.attributes.uv.getY(i) * Math.PI * 2;
-      const taper = perchRadius(t) / branch.parameters.radius *
-        (1 + 0.052 * Math.cos(angle * 7 + t * 35) + 0.033 * Math.sin(t * 215 + angle * 3));
+      const taper = barkRadius(t, angle) / branch.parameters.radius;
+      // Align the long bark grooves to the branch and avoid stretched grain.
+      branch.attributes.uv.setXY(i, angle / (2 * Math.PI), t * 9);
       bp.setXYZ(i, center.x + (bp.getX(i) - center.x) * taper,
         center.y + (bp.getY(i) - center.y) * taper, center.z + (bp.getZ(i) - center.z) * taper);
     }
@@ -104,14 +108,23 @@ export const animalScene: SceneDefinition = {
     scene.add(leafSpray([[-1.5, 1.5, 1.15], [-1.05, 1.8, 1.1], [-0.75, 1.9, 1.0]], 6821, green, 48, 0.20));
     scene.add(leafSpray([[0.9, 2.7, 0.6], [1.4, 2.8, 0.4], [1.9, 2.9, 0.1]], 6822, green, 65, 0.16));
     // Crusted lichen and moss tuft geometry sit on the actual perch surface.
-    const moss = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1),
-      new THREE.MeshStandardMaterial({ color: '#97a64a', roughness: 1 }), 1400);
+    const moss = new THREE.InstancedMesh(mossTuft(), new THREE.MeshStandardMaterial({
+      color: '#b3bf61', roughness: 1, side: THREE.DoubleSide, vertexColors: true,
+    }), 1400);
+    const up = new THREE.Vector3(0, 1, 0), radial = new THREE.Vector3();
     for (let i = 0; i < moss.count; i++) {
       const t = 0.27 + 0.57 * rand(), p = branchCurve.getPointAt(t), angle = rand() * Math.PI;
-      const radius = perchRadius(t) - 0.0007;
-      transform.position.set(p.x, p.y + perchLift + Math.sin(angle) * radius, p.z + Math.cos(angle) * radius);
-      transform.rotation.set(Math.PI / 2 - angle, 0, (rand() - 0.5) * 0.7);
-      transform.scale.set(0.0025 + rand() * 0.006, 0.001 + rand() ** 2 * 0.005, 0.0018 + rand() * 0.003);
+      const patch = (1 + Math.sin(177*t + 2*angle) * Math.cos(angle*3 + 45*t)) * .5;
+      const frame = Math.round(t * branch.parameters.tubularSegments);
+      const n = branch.normals[frame], b = branch.binormals[frame];
+      const theta = Math.atan2(b.y, -n.y) + angle - Math.PI / 2;
+      radial.copy(n).multiplyScalar(-Math.cos(theta)).addScaledVector(b, Math.sin(theta));
+      transform.position.copy(p).addScaledVector(radial, barkRadius(t, theta) - .00015);
+      transform.position.y += perchLift;
+      transform.quaternion.setFromUnitVectors(up, radial);
+      transform.rotateY(rand() * Math.PI);
+      transform.scale.set(.001 + rand() * .005, .0007 + rand() ** 2 * .0025, .0008 + rand() * .002);
+      transform.scale.multiplyScalar(.55 + .95 * patch);
       transform.updateMatrix();
       moss.setMatrixAt(i, transform.matrix);
       moss.setColorAt(i, tint.setScalar(0.19 + 0.64 * rand() * (0.65 + 0.35 * Math.sin(t * 147))));

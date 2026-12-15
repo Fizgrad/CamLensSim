@@ -16,7 +16,7 @@ export class PathTracingDenoiser {
       tInput: { value: null }, tDepth: { value: null }, tGuide: { value: null },
       texel: { value: new THREE.Vector2() }, planes: { value: new THREE.Vector2() },
       stepSize: { value: 1 }, colorSigma: { value: 1 },
-      detail: { value: 0 }, passStrength: { value: 1 },
+      focusM: { value: 0 }, detail: { value: 0 }, passStrength: { value: 1 },
     },
     vertexShader: /* glsl */ `
       varying vec2 vUv;
@@ -26,7 +26,7 @@ export class PathTracingDenoiser {
       varying vec2 vUv;
       uniform sampler2D tInput, tDepth, tGuide;
       uniform vec2 texel, planes;
-      uniform float stepSize, colorSigma, detail, passStrength;
+      uniform float stepSize, colorSigma, detail, passStrength, focusM;
       float depthAt(vec2 uv) {
         float d = texture2D(tDepth, uv).r;
         return planes.x * planes.y / (planes.y - d * (planes.y - planes.x));
@@ -40,6 +40,10 @@ export class PathTracingDenoiser {
         vec3 center = texture2D(tInput, vUv).rgb;
         vec3 guide = guideAt(vUv);
         float depth = depthAt(vUv);
+        // Protect low-contrast texture at the focal plane. Away from focus
+        // the pinhole guide is sharper than the lens image, so relax its weight.
+        float focus = 1.0 - smoothstep(0.01, 0.08, abs(depth - focusM) / max(depth, 0.001));
+        float guideVariance = mix(0.012, 0.002, detail) * mix(1.0, 0.32, focus);
         // Follow sloped surfaces, choosing the derivative that does not cross a silhouette.
         vec2 forward = vec2(depthAt(vUv + vec2(texel.x, 0.0)), depthAt(vUv + vec2(0.0, texel.y))) - depth;
         vec2 backward = depth - vec2(depthAt(vUv - vec2(texel.x, 0.0)), depthAt(vUv - vec2(0.0, texel.y)));
@@ -65,7 +69,7 @@ export class PathTracingDenoiser {
           float colorError = abs(denoiseLuminance(sampleColor) - denoiseLuminance(center));
           float weight = exp(-float(x * x + y * y) / 4.0
             - planeError / max(0.008, depth * 0.008)
-            - dot(deltaGuide, deltaGuide) / mix(0.012, 0.002, detail)
+            - dot(deltaGuide, deltaGuide) / guideVariance
             - colorError / max(sigma, 0.001));
           sum += sampleColor * weight; weights += weight;
         }
@@ -73,7 +77,12 @@ export class PathTracingDenoiser {
         // paths converge, preserve the camera rays' own antialiased silhouette.
         vec2 discontinuity = abs(forward - backward) / max(depth, 0.001);
         float edge = smoothstep(0.01, 0.05, max(discontinuity.x, discontinuity.y));
-        float strength = passStrength * (1.0 - edge * detail * 0.85);
+        // A textured focused surface needs less smoothing once the path
+        // estimate is stable. Protect chromatic detail even at equal luminance.
+        vec3 gx = guideAt(vUv+vec2(texel.x,0.0))-guideAt(vUv-vec2(texel.x,0.0));
+        vec3 gy = guideAt(vUv+vec2(0.0,texel.y))-guideAt(vUv-vec2(0.0,texel.y));
+        float textureEdge = focus * smoothstep(0.012,0.10,max(length(gx),length(gy)));
+        float strength = passStrength * (1.0 - max(edge,textureEdge) * detail * 0.85);
         gl_FragColor = vec4(mix(center, sum / max(weights, 0.00001), strength), 1.0);
       }
     `,
@@ -88,6 +97,7 @@ export class PathTracingDenoiser {
     const u = this.material.uniforms;
     u.texel.value.set(1 / source.width, 1 / source.height);
     u.planes.value.set(camera.near, camera.far);
+    u.focusM.value = 'focusDistance' in camera ? camera.focusDistance : 0;
     u.tDepth.value = depth; u.tGuide.value = guide;
     // Gradually relax filtering as more independent paths resolve fine detail.
     u.colorSigma.value = Math.max(0.08, 2.8 / Math.sqrt(Math.max(1, samples)));
@@ -97,7 +107,7 @@ export class PathTracingDenoiser {
     u.detail.value = detail;
     let texture = source.texture;
     const strengths = [
-      0.18 + 0.82 / Math.sqrt(1 + (Math.max(samples - 28, 0) / 56) ** 2),
+      0.035 + 0.965 / Math.sqrt(1 + (Math.max(samples - 28, 0) / 56) ** 2),
       1 - THREE.MathUtils.smoothstep(samples, 28, 64),
       1 - THREE.MathUtils.smoothstep(samples, 28, 44),
     ];

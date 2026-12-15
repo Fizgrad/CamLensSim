@@ -70,8 +70,13 @@ export interface CameraParameters {
 export type RenderQuality = 'fine' | 'balanced' | 'performance' | 'smooth';
 
 export interface ViewSettings {
+  raw?: boolean;
+  light?: 'original' | 'front' | 'side' | 'back';
+  fill?: number;
+  motionTime?: number;
+  followMotion?: boolean;
   focusSound: boolean;
-  renderMode: 'realtime' | 'pathtraced';
+  renderMode: 'realtime' | 'pathtraced' | 'multiframe';
   grid: boolean;
   depthOfField: boolean;
   quality: RenderQuality;

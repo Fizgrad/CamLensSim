@@ -20,14 +20,40 @@ export function branchGeometry(points: Point[], radius: number, tip = radius * 0
   return geometry;
 }
 
+// One folded, radially spreading tuft, shared by all perch instances.
+export function mossTuft() {
+  const positions: number[] = [], indices: number[] = [], colors: number[] = [], uv: number[] = [];
+  for (let i = 0; i < 9; i++) {
+    const angle = i * 2.399963, radius = Math.sqrt((i + 1) / 9);
+    const c = Math.cos(angle), s = Math.sin(angle), height = 1.5 - .9 * radius;
+    const base = positions.length / 3;
+    for (const [side, reach, rise] of [[0, 0, -.35], [-.22, .57, .46], [0, .45, .56],
+      [.22, .57, .46], [0, 1, 1]]) {
+      const r = radius * reach;
+      positions.push(c * r - s * side, height * rise, s * r + c * side);
+      const light = .55 + rise * .45;
+      colors.push(light, light, light * .78);
+      uv.push(side * 2 + .5, reach);
+    }
+    for (const j of [0, 2, 1, 0, 3, 2, 1, 2, 4, 2, 3, 4]) indices.push(base + j);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export function barkMaterial(seed = 52) {
   const surface = createSurface({ size: 512, repeat: [2, 3], normalStrength: 2.8,
     height: (u, v) => fbm2D(u, v, 32, 4, seed) * 0.65
       + fbm2D(u, v, 90, 12, seed + 1) * 0.16 + Math.sin(u * 115 + Math.sin(v * 18)) * 0.12,
     color: (u, v, h) => {
       const patch = fbm2D(u, v, 9, 18, seed + 5);
-      if (patch > 0.64) return [0.47 + h * 0.18, 0.49 + h * 0.18, 0.32 + h * 0.14];
-      return [0.20 + h * 0.20, 0.17 + h * 0.18, 0.12 + h * 0.16];
+      const lichen = THREE.MathUtils.smoothstep(patch + .14 * (h - .5), .53, .78);
+      return [.20 + h * .20 + lichen * .13, .17 + h * .18 + lichen * .19, .12 + h * .16 + lichen * .12];
     }, roughness: (_u, _v, h) => 0.76 + h * 0.2,
   });
   return new THREE.MeshStandardMaterial({ ...surface, roughness: 0.92, normalScale: new THREE.Vector2(0.6, 0.6) });
@@ -71,7 +97,8 @@ export function blossomGeometry(petalCount = 5) {
         uvs.push(c / cols, t);
         if (r < rows && c < cols) {
           const i = r * (cols + 1) + c;
-          indices.push(i, i + 1, i + cols + 1, i + 1, i + cols + 2, i + cols + 1);
+          if (r === rows - 1) indices.push(i, i + 1, rows * (cols + 1) + 1);
+          else indices.push(i, i + 1, i + cols + 1, i + 1, i + cols + 2, i + cols + 1);
         }
       }
     }

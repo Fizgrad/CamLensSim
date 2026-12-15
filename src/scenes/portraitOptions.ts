@@ -1,5 +1,6 @@
 import springUrl from './assets/spring.glb?url';
-// Assets are optional in clean checkouts. Vite resolves URLs under the configured base.
+import robinUrl from '../../models/prepared/robin/actor.bin?url';
+export { robinUrl };
 const files = import.meta.glob<string>([
   '../../models/prepared/miku.bin',
   '../../models/prepared/*/actor.bin',
@@ -9,7 +10,6 @@ const files = import.meta.glob<string>([
 ], { eager: true, query: '?url', import: 'default' });
 
 export const asset = (suffix: string) => Object.entries(files).find(([key]) => key.endsWith(suffix))?.[1];
-export const robinUrl = asset('/robin/actor.bin');
 const prepared = [
   ['cartethyia', '卡提希娅'], ['phoebe', '菲比'], ['phrolova', '弗洛洛'],
   ['lynae', '琳奈'], ['denia', '达妮娅'], ['chisa', '千咲'], ['summer', '千咲 · 泳装'],

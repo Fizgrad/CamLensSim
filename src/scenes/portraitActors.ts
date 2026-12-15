@@ -174,6 +174,14 @@ async function importedActor(id: string, url: string) {
         material.roughness = .18;
       }
     }
+    // Chisa's two costumes share a dark pigment atlas. Limit white sky
+    // reflections on the long locks while retaining the painted strand detail.
+    if ((id === 'chisa' || id === 'summer') && kind === 'hair') {
+      material.color.setRGB(.32, .32, .34);
+      material.roughness = .49;
+      material.clearcoat = .018;
+      material.specularIntensity = .28;
+    }
     // Lynae stores hair coverage on a 0–102 scale instead of 0–255.
     if (id === 'lynae' && kind === 'hair') material.alphaTest *= 102 / 255;
     // The costume atlas uses alpha as a mask even on opaque arms and legs.

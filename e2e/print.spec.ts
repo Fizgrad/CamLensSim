@@ -1,0 +1,31 @@
+import { test,expect } from './fixtures';
+
+test.use({renderWidth:240});
+test('分块出片保持画幅、暂停继续和 RAW 副本',async ({page})=>{
+  test.setTimeout(180000);
+  const b = (name:string) => page.getByRole('button',{name,exact:true});
+  await page.goto('/');
+  await expect(page.getByTestId('canvas-host')).toHaveAttribute('data-status','ready');
+  await b('景深预览').click();
+  await b('拍照').click();
+  await expect(b('打开相册')).toContainText('1');
+  await b('打开相册').click();
+  await page.getByLabel('光追采样').fill('16385');
+  await expect(b('光追精修')).toBeDisabled();
+  await page.getByLabel('光追采样').fill('32');
+  await expect(b('光追精修')).toBeEnabled();
+  await page.getByLabel('精修尺寸').selectOption('1440');
+  await page.getByLabel('精修格式').selectOption('raw');
+  await page.getByLabel('多帧采样').selectOption('4');
+  await b('多帧精修').click();
+  await b('暂停精修').click();
+  await expect(b('继续精修')).toBeVisible();
+  await b('继续精修').click();
+  await expect(b('打开相册')).toContainText('2',{timeout:140000});
+  await b('打开相册').click();
+  await expect(page.locator('.film-info')).toContainText('1440 × 960');
+  await expect(page.locator('.film-info')).toContainText('4 帧');
+  await expect(page.getByText('导出 DNG')).toBeVisible();
+  await b('选择照片 2').click();
+  await expect(page.getByText('导出 DNG')).toHaveCount(0);
+});

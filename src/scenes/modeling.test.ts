@@ -120,6 +120,16 @@ describe('photographic scene construction', () => {
       try {
         const actor = bird ? await perchedRobin(path, focus)
           : await makeActor({ id: item.id, name: item.id, url: path }, stances[0]);
+        if (item.id === 'chisa' || item.id === 'summer') {
+          const mesh = actor.children[0] as THREE.SkinnedMesh<THREE.BufferGeometry, THREE.MeshPhysicalMaterial[]>;
+          const hair = mesh.material.filter(m => m.userData.surface === 'hair');
+          expect(hair.length).toBeGreaterThan(0);
+          for (const material of hair) {
+            expect(material.map).toBeTruthy();
+            expect(material.color.r).toBeLessThan(.5);
+            expect(material.specularIntensity).toBeLessThan(.5);
+          }
+        }
         actor.updateMatrixWorld(true);
         const ray = new THREE.Raycaster(origin, focus.clone().sub(origin).normalize());
         const hits = ray.intersectObject(actor);

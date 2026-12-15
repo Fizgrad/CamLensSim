@@ -109,8 +109,9 @@ export function App() {
                 <label className="quality-control">
                   <span>模式</span>
                   <select aria-label="渲染模式" value={state.view.renderMode}
-                    onChange={event => dispatch({ type: 'view', patch: { renderMode: event.target.value as 'realtime' | 'pathtraced' } })}>
+                    onChange={event => dispatch({ type: 'view', patch: { renderMode: event.target.value as typeof state.view.renderMode } })}>
                     <option value="realtime">实时</option>
+                    <option value="multiframe">多帧</option>
                     <option value="pathtraced">光追</option>
                   </select>
                 </label>
@@ -171,7 +172,13 @@ export function App() {
                 </button>
               </div>
             )}
-            <Viewfinder sceneId={state.sceneId} character={character} stance={stance} onShoulder={setShoulder} portraitControls={portraitControls} />
+            <Viewfinder sceneId={state.sceneId} character={character} stance={stance} onShoulder={setShoulder} portraitControls={portraitControls}
+              onRestore={setup => {
+                const next = characters.find(c => c.id === setup.character) ?? characters[0];
+                setCharacter(next);
+                setStance(stances.find(s => s.id === setup.stance) ?? stances[0]);
+                dispatch({ type: 'restore', state: setup.state });
+              }} />
             <OpticsReadout optics={optics} />
             <DepthDiagram optics={optics} sceneId={state.sceneId} shoulder={shoulder} focusEyes={focusEyes} />
             <div className="learning-note">

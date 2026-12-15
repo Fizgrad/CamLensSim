@@ -40,7 +40,7 @@ export const outdoorScene: SceneDefinition = {
     { id: 'lake', label: '湖面', position: { x: 3, y: -0.8, z: -46 } },
     { id: 'mountain', label: '远山', position: { x: 34, y: 53, z: -320 } },
   ],
-  create() {
+  create(context) {
     const scene = new THREE.Scene();
     // Clear alpine air retains a little blue atmospheric perspective at long distances.
     scene.fog = new THREE.FogExp2('#aacfea', 0.00158);
@@ -71,7 +71,7 @@ export const outdoorScene: SceneDefinition = {
     ground.computeVertexNormals();
     mesh(ground, groundMaterial);
 
-    const reflection = createLake();
+    const reflection = createLake(context?.print);
     scene.add(reflection.lake);
     // The far bank is interrupted by stones and reeds, rather than a rectangular plane edge.
     const rock = createSurface({ size: 256, repeat: [2, 2], normalStrength: 2.2,

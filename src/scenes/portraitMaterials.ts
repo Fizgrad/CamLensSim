@@ -77,11 +77,19 @@ function strandRoughness(atlas: T.Texture) {
     luma[i] = .213 * pixels[j] + .715 * pixels[j + 1] + .072 * pixels[j + 2];
   }
   const data = new Uint8Array(pixels.length);
+  const directions = new Uint8Array(pixels.length);
   for (let i = 0; i < luma.length; i++) {
     const x = i % w;
     const dx = luma[x ? i - 1 : i] - luma[x < w - 1 ? i + 1 : i];
     const dy = luma[i >= w ? i - w : i] - luma[i < luma.length - w ? i + w : i];
-    const edge = Math.min(32, Math.sqrt(dx * dx + dy * dy));
+    const gradient = Math.hypot(dx,dy);
+    const edge = Math.min(32,gradient);
+    // Painted strand boundaries define the direction of the specular lobe.
+    // Keep flat atlas regions and transparent edges isotropic.
+    directions[4*i] = 128+127*dx/Math.max(gradient,1);
+    directions[4*i+1] = 128+127*dy/Math.max(gradient,1);
+    directions[4*i+2] = pixels[4*i+3]*edge/32;
+    directions[4*i+3] = 255;
     data[4 * i + 1] = Math.min(255, 247 - .15 * luma[i] + edge);
     data[4 * i + 3] = 255;
   }
@@ -93,23 +101,28 @@ function strandRoughness(atlas: T.Texture) {
   map.minFilter = T.LinearMipmapLinearFilter;
   map.magFilter = T.LinearFilter;
   map.needsUpdate = true;
-  return map;
+  const direction = map.clone();
+  direction.source = new T.Source({data:directions,width:w,height:h});
+  direction.needsUpdate = true;
+  return {roughness:map,direction};
 }
 
 // Share maps within an actor. disposeScene owns them for that actor's lifetime.
 export function portraitMaterials() {
-  const strands = new Map<T.Texture, T.DataTexture | null>();
+  const strands = new Map<T.Texture, ReturnType<typeof strandRoughness>>();
   const tiles = new Map<Surface, ReturnType<typeof detail>>();
   return (kind: Surface, map: T.Texture | null, opacity = 1) => {
     const [roughness, metalness, relief, clearcoat] = profiles[kind];
     if (relief && !tiles.has(kind)) tiles.set(kind, detail(kind));
     if (kind === 'hair' && map && !strands.has(map)) strands.set(map, strandRoughness(map));
+    const strand = kind==='hair' && map ? strands.get(map) : undefined;
     const material = new T.MeshPhysicalMaterial({
+      anisotropy: strand ? .42 : 0, anisotropyMap: strand?.direction ?? null,
       ...tiles.get(kind), map, roughness, metalness, clearcoat,
       normalScale: new T.Vector2(relief, relief), side: T.DoubleSide,
       clearcoatRoughness: kind === 'eye' ? 0.18 : 0.24,
       specularIntensity: kind === 'eye' ? 0.4 : 1,
-      roughnessMap: kind === 'hair' && map ? strands.get(map) ?? null : tiles.get(kind)?.roughnessMap ?? null,
+      roughnessMap: strand?.roughness ?? tiles.get(kind)?.roughnessMap ?? null,
       sheen: kind === 'cloth' ? 0.19 : 0,
       sheenColor: 0xe2d9db, sheenRoughness: 0.82,
       opacity, transparent: opacity < 0.99, alphaTest: kind === 'hair' ? 0.4 : 0.12,

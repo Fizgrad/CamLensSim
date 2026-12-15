@@ -53,15 +53,20 @@ test('switches portrait subjects and poses without resetting the lens or camera'
   expect(errors).toEqual([]);
 });
 
-test('uses the supplied robin on the woodland perch when installed', async ({ page }) => {
+test('loads the imported Eurasian robin and plumage on the woodland perch', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('选择场景').selectOption('animal');
   await expect(page.getByTestId('canvas-host')).toHaveAttribute('data-status', 'ready', { timeout: 30000 });
   const bird = await page.evaluate(() => {
     const engine = (window as unknown as { __engine: { world: { scene: import('three').Scene } } }).__engine;
-    return engine.world.scene.getObjectByName('life-size-robin')?.children[0]?.name;
+    const mesh = engine.world.scene.getObjectByName('eurasian-robin') as
+      import('three').Mesh<import('three').BufferGeometry, import('three').MeshPhysicalMaterial[]> | undefined;
+    return {
+      parent: mesh?.parent?.name,
+      barbs: mesh?.material.some(m => m.vertexColors && m.alphaTest > 0 && m.normalMap && m.map
+        && m.normalMap.image.width === m.map.image.width) && !!mesh.geometry.attributes.color,
+      textured: mesh?.material.every(material => material.map?.image?.width > 0),
+    };
   });
-  const { existsSync } = await import('node:fs');
-  if (existsSync('models/prepared/robin/actor.bin')) expect(bird).toBe('eurasian-robin');
-  else expect(bird).toBeTruthy();
+  expect(bird).toEqual({ parent: 'life-size-robin', textured: true, barbs: true });
 });

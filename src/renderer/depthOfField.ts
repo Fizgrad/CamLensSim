@@ -36,6 +36,7 @@ const fullscreenVertex = /* glsl */ `
 /** Signed sensor CoC diameter from the shared thin-lens plane coefficients. */
 const cocFunction = /* glsl */ `
   uniform vec4 sensorRect;
+  uniform float foregroundSoftness;
   vec2 sensorUV(vec2 uv) {
     return sensorRect.x > 0.0 ? uv * sensorRect.xy + sensorRect.zw : uv;
   }
@@ -47,7 +48,7 @@ const cocFunction = /* glsl */ `
       * (inverseFocusM - inverseObjectM - focusGradientPerM * raySlopeY);
     // Artistic foreground softness acts only on geometric defocus. Express
     // it in sensor units so diffraction and the focus plane stay unchanged.
-    geometric *= 1.0 + .75 * smoothstep(.003, .014, -geometric / sensorWidthMm);
+    geometric *= 1.0 + foregroundSoftness * smoothstep(.003, .014, -geometric / sensorWidthMm);
     float signCoc = geometric < 0.0 ? -1.0 : 1.0;
     return signCoc * sqrt(geometric * geometric + diffractionMm * diffractionMm);
   }

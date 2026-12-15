@@ -283,6 +283,7 @@ export class SimulatorRenderer {
       texel: { value: new THREE.Vector2() },
     });
     this.cocMaterial = postMaterial(cocShader, {
+      foregroundSoftness: { value: 0.75 },
       tDepth: { value: null },
       texel: { value: new THREE.Vector2() },
       nearPlane: { value: this.camera.near },
@@ -338,6 +339,7 @@ export class SimulatorRenderer {
       diskSamples: { value: DOF_DISK_SAMPLES.balanced }, blades: { value: 9 }, annular: { value: 0 },
     });
     this.compositeMaterial = postMaterial(compositeShader, {
+      foregroundSoftness: { value: 0.75 },
       tColor: { value: null },
       tBlur: { value: null },
       tForeground: { value: null }, tCoc: { value: null }, halfSize: { value: new THREE.Vector2(1, 1) },

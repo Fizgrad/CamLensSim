@@ -5,9 +5,10 @@ import * as THREE from 'three';
 import { DEFAULT_POSE_LIMITS } from '../domain/camera';
 import type { SceneDefinition } from './types';
 import { makeBroadleafTree, seededRandom } from './helpers';
-import { createModeling, disposeScene, leafGeometry } from './modeling';
+import { createModeling, disposeScene, type Point } from './modeling';
+import { woodland } from './woodland';
 import { createRobin } from './robin';
-import { barkMaterial, foliageMaterial, leafSpray, mossTuft } from './botanical';
+import { barkMaterial, branchGeometry, foliageMaterial, leafSpray, mossTuft, meadow } from './botanical';
 
 export const animalScene: SceneDefinition = {
   id: 'animal', name: '林间知更鸟', subtitle: 'WOODLAND ROBIN · CLEAR AFTERNOON 16:00',
@@ -28,7 +29,7 @@ export const animalScene: SceneDefinition = {
 
     // Blue sky and a solar disc remain visible through openings in the canopy.
 
-    const { mesh, tube, ellipsoid } = createModeling(scene);
+    const { mesh, tube } = createModeling(scene);
     const rand = seededRandom(991827);
     const branchMaterial = barkMaterial(71);
     const green = foliageMaterial();
@@ -44,11 +45,11 @@ export const animalScene: SceneDefinition = {
     const barkRadius = (t: number, angle: number) => perchRadius(t) *
       (1 + .052 * Math.cos(angle * 7 + t * 35) + .033 * Math.sin(t * 215 + angle * 3)
         + .019 * Math.sin(angle * 13 + t * 63));
-    const branch = new THREE.TubeGeometry(branchCurve, 160, .037, 36, false);
-    const bp = branch.attributes.position;
+    const branch = new THREE.TubeGeometry(branchCurve, 256, .037, 52, false);
+    const bp = branch.attributes.position, center = new THREE.Vector3();
     for (let i = 0; i < bp.count; i++) {
       const t = branch.attributes.uv.getX(i);
-      const center = branchCurve.getPointAt(t);
+      if (i % (branch.parameters.radialSegments + 1) === 0) branchCurve.getPointAt(t, center);
       const angle = branch.attributes.uv.getY(i) * Math.PI * 2;
       const taper = barkRadius(t, angle) / branch.parameters.radius;
       // Align the long bark grooves to the branch and avoid stretched grain.
@@ -69,48 +70,71 @@ export const animalScene: SceneDefinition = {
     }
     // Small lichen rosettes break up the smooth branch silhouette.
     const lichen = new THREE.MeshStandardMaterial({ color: '#a0a272', roughness: 1 });
-    for (let i = 0; i < 26; i++) {
-      const t = rand();
-      const p = branchCurve.getPointAt(t);
-      ellipsoid(lichen, [p.x, p.y + perchLift + perchRadius(t) - 0.001, p.z], [0.004 + rand() * 0.006, 0.002, 0.006], 12);
+    const rosette = new THREE.SphereGeometry(1, 24, 10);
+    const cells = rosette.attributes.position;
+    for (let i = 0; i < cells.count; i++) {
+      const x = cells.getX(i), z = cells.getZ(i), y = cells.getY(i);
+      const rim = 1 + .14 * Math.cos(7 * Math.atan2(z,x)) * (1-y*y);
+      cells.setXYZ(i, x*rim, y*(1-.55*y*y), z*rim);
     }
+    rosette.computeVertexNormals();
+    const patches = new THREE.InstancedMesh(rosette, lichen, 26);
+    patches.receiveShadow = patches.castShadow = true;
+    for (let i = 0; i < patches.count; i++) {
+      const t = rand();
+      branchCurve.getPointAt(t, transform.position);
+      const frame = Math.round(t * branch.parameters.tubularSegments);
+      const theta = Math.atan2(branch.binormals[frame].y, -branch.normals[frame].y);
+      transform.position.y += perchLift + barkRadius(t, theta);
+      transform.rotation.set(0, t * 17, .13);
+      transform.scale.set(.004 + rand() * .006, .002, .006);
+      transform.updateMatrix();
+      patches.setMatrixAt(i, transform.matrix);
+    }
+    scene.add(patches);
+    transform.rotation.set(0,0,0);
 
     scene.add(robin ?? createRobin());
 
-    // Layer understory behind the perch so the gaps reveal more woodland.
-    const understory = new THREE.InstancedMesh(leafGeometry(), green, 5600);
-    const tint = new THREE.Color(), sunlit = new THREE.Color('#f6e693');
-    for (let i = 0; i < understory.count; i++) {
-      const z = -3.2 - rand() * 7;
-      transform.position.set((rand() - 0.5) * (2 - z) * 0.92, rand() * 4.4, z);
-      transform.rotation.set(rand() * 2, rand() * 3, rand() * 6.28);
-      transform.scale.setScalar(0.14 + rand() * 0.29);
-      transform.updateMatrix();
-      understory.setMatrixAt(i, transform.matrix);
-      understory.setColorAt(i, tint.set('#719168').lerp(sunlit, rand() ** 4));
-    }
-    understory.receiveShadow = true;
-    scene.add(understory);
+    const tint = new THREE.Color();
+    const floor = woodland(scene,false,branchMaterial,green);
+    scene.add(meadow(floor.height,147,[-6,6,-10,3],8500,floor.edge));
     for (const x of [-0.88, 0.96]) {
       tube(branchMaterial, [[x, -0.2, -2], [x * 1.08, 2, -2.25], [x * 1.24, 5, -2.1]], 0.135, 36);
     }
+    // Connect the perch to the main trunk. Use the exact same curve for
+    // twigs and petioles so foreground leaves keep their attachment in close-ups.
+    mesh(branchGeometry([[-.95,1.62,-2.23],[-1.34,1.68,-1.3],[-1.5,1.77+perchLift,-.12]],.109,.035,38),branchMaterial);
+    const spray = (points:Point[], seed:number, count:number, size:number) => {
+      mesh(branchGeometry(points,.009,.0015,18),branchMaterial);
+      scene.add(leafSpray(points,seed,green,count,size));
+    };
+    mesh(branchGeometry([[-1.5,1.77+perchLift,-.12],[-1.17,2.11,.14],[-.7,2.27,.35]],.026,.01),branchMaterial);
+    mesh(branchGeometry([[1.2,2.03+perchLift,-.08],[.96,2.27,.12],[.65,2.34,.30]],.02,.009),branchMaterial);
+    mesh(branchGeometry([[-1.5,1.77+perchLift,-.12],[-1.32,1.68,.68],[-1.05,1.8,1.1]],.022,.009),branchMaterial);
+    mesh(branchGeometry([[-1.05,1.8,1.1],[-.79,1.85,1.04],[-.48,1.96,.85]],.014,.008),branchMaterial);
+    mesh(branchGeometry([[1.2,2.03+perchLift,-.08],[1.46,2.4,.17],[1.4,2.8,.4]],.016,.008),branchMaterial);
     // Leave a gap above the eye along the sun direction.
-    scene.add(leafSpray([[-0.7, 2.27, 0.35], [-0.51, 2.32, 0.42], [-0.36, 2.40, 0.32]], 631, green, 52, 0.14));
-    scene.add(leafSpray([[-0.05, 2.41, 0.33], [0.23, 2.36, 0.38], [0.65, 2.34, 0.3]], 632, green, 73, 0.14));
-    scene.add(leafSpray([[-0.48, 1.96, 0.85], [-0.32, 1.94, 0.89], [-0.21, 1.93, 0.87]], 733, green, 28, 0.11));
+    spray([[-0.7, 2.27, 0.35], [-0.51, 2.32, 0.42], [-0.36, 2.40, 0.32]], 631, 52, 0.14);
+    spray([[-0.05, 2.41, 0.33], [0.23, 2.36, 0.38], [0.65, 2.34, 0.3]], 632, 73, 0.14);
+    spray([[-0.48, 1.96, 0.85], [-0.32, 1.94, 0.89], [-0.21, 1.93, 0.87]], 733, 28, 0.11);
 
     // Actual background branches and leaves replace spherical foliage blobs.
     for (let i = 0; i < 9; i++) {
       const tree = makeBroadleafTree(4 + rand() * 2.5, 4100 + i, branchMaterial, green);
-      tree.position.set((rand() - 0.5) * 10, -0.5, -3 - rand() * 8);
+      let x = (rand()-.5)*11;
+      const z = -3-rand()*10;
+      if (floor.edge(x,z)<.35) x-=2.2;
+      tree.position.set(x, floor.height(x,z)-.13, z);
       scene.add(tree);
     }
-    scene.add(leafSpray([[-1.5, 1.5, 1.15], [-1.05, 1.8, 1.1], [-0.75, 1.9, 1.0]], 6821, green, 48, 0.20));
-    scene.add(leafSpray([[0.9, 2.7, 0.6], [1.4, 2.8, 0.4], [1.9, 2.9, 0.1]], 6822, green, 65, 0.16));
+    spray([[-1.5, 1.5, 1.15], [-1.05, 1.8, 1.1], [-0.75, 1.9, 1.0]], 6821, 48, 0.20);
+    spray([[0.9, 2.7, 0.6], [1.4, 2.8, 0.4], [1.9, 2.9, 0.1]], 6822, 65, 0.16);
     // Crusted lichen and moss tuft geometry sit on the actual perch surface.
     const moss = new THREE.InstancedMesh(mossTuft(), new THREE.MeshStandardMaterial({
       color: '#b3bf61', roughness: 1, side: THREE.DoubleSide, vertexColors: true,
     }), 1400);
+    moss.userData.previewDensity = .65;
     const up = new THREE.Vector3(0, 1, 0), radial = new THREE.Vector3();
     for (let i = 0; i < moss.count; i++) {
       const t = 0.27 + 0.57 * rand(), p = branchCurve.getPointAt(t), angle = rand() * Math.PI;
@@ -131,10 +155,6 @@ export const animalScene: SceneDefinition = {
     }
     moss.castShadow = moss.receiveShadow = true;
     scene.add(moss);
-    mesh(new THREE.PlaneGeometry(60, 60).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#495a34', roughness: 1 }), [0, -0.2, 0]);
-    // A walking trail behind the perch gives the park light a grounded purpose.
-    mesh(new THREE.PlaneGeometry(1.2, 18).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ color: '#8a8067', roughness: 1 }), [1.1, -0.192, -7]).name = 'woodland-walking-trail';
     scene.add(new THREE.HemisphereLight('#e1eeff', '#917449', 0.92));
     const key = new THREE.DirectionalLight('#fff0d2', 4.1);
     key.name = 'woodland-sunlight';
@@ -150,7 +170,7 @@ export const animalScene: SceneDefinition = {
     scene.add(key, key.target);
     const solarModel = addVisibleSun(scene, key, 28);
     const beam = addStreetLamp(scene, [2.3, -0.2, -2.4], 3.0, [-0.65, 0, 0],
-      [1.1, -0.18, -1.0], 200, 11);
+      [1.1, -0.18, -1.0], 56, 11);
     return { scene, sky, sunlight: { sun: key, model: solarModel, beam, density: 0.018, distance: 20, groundHeight: 1, heightFalloff: 0.22 }, dispose() { disposeScene(scene); sky.dispose(); } };
   },
 };

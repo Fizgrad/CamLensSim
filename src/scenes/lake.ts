@@ -21,6 +21,7 @@ export function createLake(print = false) {
     fragmentShader: /* glsl */`
       uniform sampler2D tDiffuse;
       uniform vec2 cropScale;
+      uniform samplerCube sky;
       uniform vec3 color;
       varying vec4 vReflectionUv;
       varying vec3 vWorldPosition;
@@ -31,7 +32,15 @@ export function createLake(print = false) {
         float wave2 = sin(vWorldPosition.z * 18.4 - vWorldPosition.x * 5.1) * 0.5;
         float wave = wave1 + wave2;
         uv.xy += vec2(wave * 0.00072, sin(vWorldPosition.z * 8.0 + vWorldPosition.x * 2.5) * 0.00065 + wave * 0.0018) * uv.w / cropScale;
-        vec3 reflection = texture2DProj(tDiffuse, uv).rgb;
+        vec3 view = normalize(vWorldPosition-cameraPosition);
+        vec3 n = normalize(vec3(.012*wave,1.,.008*wave2));
+        vec3 ray = reflect(view,n);
+        // Skybox faces use Three's cube-map handedness.
+        vec3 skyColor = textureCube(sky,vec3(-ray.x,ray.yz)).rgb;
+        vec2 p = uv.xy / uv.w;
+        float edge = max(abs(p.x-.5),abs(p.y-.5));
+        float fade = smoothstep(.46,.5,edge) * step(.999,min(cropScale.x,cropScale.y));
+        vec3 reflection = mix(texture2DProj(tDiffuse,uv).rgb,skyColor,fade);
         float grazing = 1.0 - clamp(normalize(cameraPosition - vWorldPosition).y, 0.0, 1.0);
         float fresnel = 0.18 + 0.51 * pow(grazing, 4.0);
         vec3 water = vec3(0.065, 0.158, 0.225);
@@ -46,9 +55,21 @@ export function createLake(print = false) {
     color: '#a9c5ca', textureWidth: 1024, textureHeight: 512, clipBias: 0.002, multisample: 0, shader,
   });
   const scale = new THREE.Vector2(1,1);
-  (lake.material as THREE.ShaderMaterial).uniforms.cropScale = {value:scale};
+  const uniforms = (lake.material as THREE.ShaderMaterial).uniforms;
+  uniforms.cropScale = {value:scale};
+  uniforms.sky = { value: null };
+  let reuse = 0;
   const reflect = lake.onBeforeRender;
   lake.onBeforeRender = function (...args) {
+    const background = args[1].background;
+    uniforms.sky.value = background instanceof THREE.CubeTexture ? background : null;
+    // Project the previous mirror image in world space between refreshes.
+    // The sky fills newly exposed margins during a pan. Never reuse a tile.
+    if (args[2].userData.moving && reuse > 0) {
+      reuse--;
+      return;
+    }
+    reuse = 4;
     const crop = args[2].userData.printScale;
     if (crop) scale.fromArray(crop);
     reflect.apply(this,args);
@@ -62,7 +83,10 @@ export function createLake(print = false) {
     setQuality(quality: RenderQuality) {
       const scale = RENDER_QUALITY[quality].resolutionScale * (print ? 2 : 1);
       const width = Math.round(1024 * scale), height = Math.round(512 * scale);
-      if (target.width !== width || target.height !== height) target.setSize(width, height);
+      if (target.width !== width || target.height !== height) {
+        reuse = 0;
+        target.setSize(width, height);
+      }
     },
   };
 }

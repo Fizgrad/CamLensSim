@@ -83,8 +83,12 @@ export function makeBroadleafTree(
   const tapered = (curve: THREE.Curve<THREE.Vector3>, segments: number, radius: number, endRadius: number, sides: number) => {
     const geometry = new THREE.TubeGeometry(curve, segments, radius, sides);
     const p = geometry.attributes.position;
+    const c = new THREE.Vector3();
+    const repeats = Math.max(1,Math.round(curve.getLength()/(2*Math.PI*radius)));
     for (let i = 0; i < p.count; i++) {
-      const t = geometry.attributes.uv.getX(i), c = curve.getPointAt(t);
+      const t = geometry.attributes.uv.getX(i);
+      if (i%(sides+1)===0) curve.getPointAt(t,c);
+      geometry.attributes.uv.setXY(i,geometry.attributes.uv.getY(i),t*repeats*.65);
       const scale = THREE.MathUtils.lerp(1, endRadius / radius, t);
       p.setXYZ(i, c.x + (p.getX(i) - c.x) * scale, c.y + (p.getY(i) - c.y) * scale, c.z + (p.getZ(i) - c.z) * scale);
     }
@@ -94,12 +98,13 @@ export function makeBroadleafTree(
   const tips: THREE.Vector3[] = [];
   const trunkPoints = [new THREE.Vector3(), new THREE.Vector3(height * 0.025, height * 0.32, 0),
     new THREE.Vector3(-height * 0.02, height * 0.63, height * 0.025), new THREE.Vector3(0, height * 0.87, 0)];
-  wood.push(tapered(new THREE.CatmullRomCurve3(trunkPoints), 24, height * 0.023, height * 0.002, 10));
+  const trunk = new THREE.CatmullRomCurve3(trunkPoints);
+  wood.push(tapered(trunk, 36, height * 0.023, height * 0.002, 16));
   for (let i = 0; i < 15; i++) {
     const t = i / 15;
     const angle = i * 2.39996 + rand() * 0.5;
     const reach = height * (0.3 - t * 0.12) * (0.85 + rand() * 0.3);
-    const root = new THREE.Vector3(0, height * (0.28 + t * 0.43), 0);
+    const root = trunk.getPointAt((.28+t*.43)/.87);
     const elbow = root.clone().add(new THREE.Vector3(Math.cos(angle) * reach * 0.6, height * 0.13, Math.sin(angle) * reach * 0.6));
     const tip = root.clone().add(new THREE.Vector3(Math.cos(angle) * reach, height * (0.20 + rand() * 0.08), Math.sin(angle) * reach));
     wood.push(tapered(new THREE.CatmullRomCurve3([root, elbow, tip]), 14, height * (0.009 - t * 0.004), height * 0.001, 7));
@@ -124,7 +129,7 @@ export function makeBroadleafTree(
   for (let i = 0; i < leaves.count; i++) {
     const tip = tips[i % tips.length];
     const angle = rand() * Math.PI * 2;
-    const radius = Math.sqrt(rand()) * height * 0.14;
+    const radius = Math.sqrt(rand()) * height * 0.115;
     transform.position.copy(tip).add(new THREE.Vector3(Math.cos(angle) * radius, (rand() - 0.5) * height * 0.16, Math.sin(angle) * radius));
     transform.rotation.set(rand() * 2.7, rand() * Math.PI * 2, rand() * Math.PI * 2);
     transform.scale.setScalar(0.14 + rand() * 0.12);

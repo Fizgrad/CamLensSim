@@ -1,3 +1,4 @@
+import { photographicLight, filmOutput } from './photographicLight';
 import { pupilGLSL } from './pupil';
 import { sensorNoiseShader } from './sensorNoiseShader';
 import { sunlightComposite } from './sunlight';
@@ -426,6 +427,23 @@ export const defocusResolveShader = {
         radius = max(local.g, wide.g);
       }
       if (radius < 1.0) { gl_FragColor = center; return; }
+      // A defocused silhouette behind focus covers the distant background
+      // by its own projected disc. Find that smaller disc even when the
+      // background kernel's first tap would skip over a thin feather.
+      if (!foreground && info.x > 4.0) {
+        float support = radius;
+        for (float d = 1.0; d < 96.0; d *= 2.0) {
+          if (d >= radius) break;
+          for (int side = -1; side <= 1; side += 2) {
+            float source = texture2D(tCoc, vUv + axis * (float(side) * d)).r * .5;
+            if (source <= 1.0 || source >= radius) continue;
+            float coverage = (1.0 - smoothstep(.65, 1.25, d / source))
+                           * smoothstep(1.0, 2.0, source);
+            support = min(support, mix(radius, source, coverage));
+          }
+        }
+        radius = support;
+      }
       // Keep the support within the extra 192 full-resolution pixels
       // reserved around each print tile (6 * .4 * 40 half pixels).
       float sigma = min(40.0, radius * (foreground ? .68 : .40));
@@ -445,8 +463,12 @@ export const defocusResolveShader = {
         } else {
           // Suppress sharp samples, but allow differently blurred objects
           // behind the focus plane to blend across depth discontinuities.
-          float relative = other.x * sign(info.x) * .5 / radius;
-          w *= smoothstep(.0, .65, relative);
+          float source = other.x * sign(info.x) * .5;
+          w *= smoothstep(.0, .65, source / radius);
+          if (info.x > 0.0 && other.x < info.x) {
+            w *= smoothstep(.9, 1.8, source)
+               * (1.0 - smoothstep(.8, 1.2, abs(d) / max(source, .01)));
+          }
         }
         sum += texture2D(tInput, uv) * w;
         total += w;
@@ -553,6 +575,7 @@ export const compositeShader = {
 
     ${cocFunction}
 
+    ${photographicLight}
     // A 2x2 depth reduction keeps the nearest surface. A fine background
     // opening can therefore have no representative in the bilinear footprint.
     // Search only for those pixels, using the full-resolution CoC as a guide.
@@ -620,9 +643,10 @@ export const compositeShader = {
     void main() {
       vec2 uv = vUv;
       vec3 sharp = litColor(uv);
+      float depth = linearDepth(texture2D(tDepth, uv).r);
+      if (opticalEffects) sharp *= contact(uv, depth);
       vec3 color = sharp;
       if (dofEnabled) {
-        float depth = linearDepth(texture2D(tDepth, uv).r);
         vec2 ndc = sensorUV(uv) * 2.0 - 1.0;
         float signedRadius = displayRadius(depth, ndc);
         float amount = smoothstep(0.55, 1.8, abs(signedRadius));
@@ -632,6 +656,7 @@ export const compositeShader = {
         color = color * (1.0 - foreground.a) + foreground.rgb;
       }
 
+      if (opticalEffects) color += bloom(uv);
       vec2 centered = sensorUV(vUv) - 0.5;
       float radial = dot(centered, centered) * 2.0;
       color *= 1.0 - vignetteAmount * pow(clamp(radial, 0.0, 1.4), 1.35);
@@ -639,8 +664,70 @@ export const compositeShader = {
       color = applySensorNoise(color, sensorUV(vUv));
 
       gl_FragColor = vec4(max(color, vec3(0.0)), 1.0);
-      #include <tonemapping_fragment>
-      #include <colorspace_fragment>
+      ${filmOutput}
+    }
+  `,
+};
+
+// While the lens is moving, use a single depth-aware gather. Sample a
+// coarser mip for large discs so the sparse taps don't turn into duplicates.
+export const movingViewShader = {
+  vertexShader: fullscreenVertex,
+  fragmentShader: /* glsl */ `
+    varying vec2 vUv;
+    uniform sampler2D tColor, tDepth;
+    uniform vec2 resolution;
+    uniform float nearPlane, farPlane, focalMm, aperture, inverseFocusM;
+    uniform float sensorWidthMm, diffractionMm, fullWidthPx, vignetteAmount;
+    uniform float focusGradientPerM, imageDistanceMm, shiftY, vFovRad;
+    uniform bool dofEnabled;
+    ${cocFunction}
+    uniform sampler2D previousColor, previousDepth, tSunlight;
+    uniform bool sunlightEnabled;
+    ${sensorNoiseShader}
+    uniform mat4 reprojection;
+    uniform bool historyValid;
+    float distanceAt(vec2 uv) {
+      float d = texture2D(tDepth,uv).r;
+      return nearPlane * farPlane / (farPlane - d * (farPlane - nearPlane));
+    }
+    void main() {
+      float d = distanceAt(vUv);
+      float radius = dofEnabled ? displayRadius(d, vUv * 2. - 1.) : 0.;
+      float r = min(abs(radius), .06 * fullWidthPx);
+      vec3 c = textureLod(tColor, vUv, 0.).rgb;
+      if (historyValid && r < .6) {
+        vec4 prev = reprojection * vec4(vec3(vUv,texture2D(tDepth,vUv).r)*2.-1.,1.);
+        vec3 p = prev.xyz/prev.w*.5+.5;
+        if (prev.w > 0. && all(lessThan(abs(p-.5),vec3(.5)))) {
+          float z = texture2D(previousDepth,p.xy).r;
+          float relativeError = abs(z-p.z)/max(1.-p.z, .00001);
+          vec3 old = textureLod(previousColor,p.xy,0.).rgb;
+          vec3 range = .02 + .32*c;
+          c = mix(c,clamp(old,c-range,c+range),.4*(1.-smoothstep(.001,.01,relativeError)));
+        }
+      }
+      if (r > .6) {
+        float lod = clamp(log2(r * resolution.x / fullWidthPx) - 2., 0., 4.);
+        vec2 dir = vec2(1.,0.);
+        vec4 sum = vec4(c, 1.);
+        for (int i=0; i<12; ++i) {
+          vec2 uv = vUv + dir * sqrt((float(i)+.5)/12.) * r / fullWidthPx
+                           * vec2(1.,resolution.x/resolution.y);
+          float w = radius < 0. ? 1. : smoothstep(.94, .995, distanceAt(uv)/d);
+          sum += vec4(textureLod(tColor,uv,lod).rgb, 1.) * w;
+          dir = mat2(-.737369,.67549,-.67549,-.737369) * dir;
+        }
+        c = mix(c, sum.rgb/sum.a, smoothstep(.6,1.8,r));
+      }
+      if (sunlightEnabled) {
+        vec4 light = texture2D(tSunlight,vUv);
+        c = c * light.a + light.rgb;
+      }
+      vec2 p = vUv - .5;
+      c *= 1. - vignetteAmount * pow(dot(p,p)*2.,1.35);
+      gl_FragColor = vec4(max(applySensorNoise(c,vUv), vec3(0.)), 1.);
+      ${filmOutput}
     }
   `,
 };

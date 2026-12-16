@@ -1,3 +1,4 @@
+import { fbm2D } from './textures';
 import * as THREE from 'three';
 export { SOLAR_ANGULAR_RADIUS } from '../optics/sun';
 
@@ -77,6 +78,11 @@ export const SKY_PROFILES: Record<AfternoonScene, SkyProfile> = {
   },
 };
 
+// Cache linear colours once rather than parsing CSS strings per sky texel.
+const skyColors = new Map(Object.values(SKY_PROFILES).map(profile=>[profile,{
+  mid:new THREE.Color(profile.mid), cloud:new THREE.Color(profile.cloudColor),
+}]));
+
 export const PALETTES: Record<AfternoonScene, [string, string, string]> = {
   indoor: [SKY_PROFILES.indoor.top, SKY_PROFILES.indoor.horizon, SKY_PROFILES.indoor.ground],
   outdoor: [SKY_PROFILES.outdoor.top, SKY_PROFILES.outdoor.horizon, SKY_PROFILES.outdoor.ground],
@@ -96,7 +102,7 @@ export function afternoonSkyColor(
   const [top, horizon, ground] = palette;
   const altitude = direction.y;
   const profile = sceneId ? SKY_PROFILES[sceneId] : null;
-  const mid = profile ? new THREE.Color(profile.mid) : horizon.clone().lerp(top, 0.5);
+  const mid = profile ? skyColors.get(profile)!.mid : horizon.clone().lerp(top, 0.5);
 
   if (altitude >= 0) {
     const t = Math.pow(altitude, 0.48);
@@ -120,23 +126,24 @@ export function afternoonSkyColor(
   const cloudWidth = profile?.cloudWidth ?? 0.12;
   const cloudDensity = profile?.cloudDensity ?? 0.16;
   const cloudScale = profile?.cloudScale ?? 1.0;
-  const cloudColor = profile ? new THREE.Color(profile.cloudColor) : CLOUD_WHITE;
+  const cloudColor = profile ? skyColors.get(profile)!.cloud : CLOUD_WHITE;
 
   const band = Math.exp(-(((altitude - cloudAlt) / cloudWidth) ** 2));
   if (band > 0.01) {
-    const s = cloudScale;
-    const streak1 = Math.sin(direction.x * 22 * s + direction.z * 11 * s + Math.sin(direction.z * 16 * s) * 1.4);
-    const streak2 = Math.sin(direction.x * 41 * s - direction.z * 27 * s + Math.cos(direction.x * 23 * s) * 1.1);
-    const cloudNoise = streak1 * 0.65 + streak2 * 0.35;
-    const cloud = THREE.MathUtils.smoothstep(cloudNoise, 0.60, 0.98) * band * cloudDensity;
-    const cloudSunRim = THREE.MathUtils.smoothstep(sunDot, 0.4, 0.9) * 0.4;
-    const finalCloud = cloudColor.clone().addScalar(cloudSunRim);
-    target.lerp(finalCloud, cloud);
+    // Periodic azimuth keeps wisps continuous across cube faces and the
+    // longitude seam. Higher vertical frequencies form horizontal layers.
+    const u = Math.atan2(direction.z,direction.x)/(2*Math.PI)+.5;
+    const v = altitude*cloudScale;
+    const warp = fbm2D(u,v,8,4,524,2)-.5;
+    const density = fbm2D(u,v+warp*.11,19,13,572,4);
+    const cloud = THREE.MathUtils.smoothstep(density,.43,.78)*band*cloudDensity;
+    const rim = THREE.MathUtils.smoothstep(sunDot,.4,.9)*.4*cloud;
+    target.lerp(cloudColor,cloud).addScalar(rim);
   }
   return target;
 }
 
-export function createAfternoonSky(id: AfternoonScene, faceSize = 128) {
+export function createAfternoonSky(id: AfternoonScene, faceSize = id === 'outdoor' ? 192 : 128) {
   const sunDirection = id === 'indoor' ? AFTERNOON_SUN_DIRECTION : OUTDOOR_SUN_DIRECTION;
   const palette = PALETTES[id].map(hex => new THREE.Color(hex)) as [THREE.Color, THREE.Color, THREE.Color];
   const direction = new THREE.Vector3(), color = new THREE.Color();

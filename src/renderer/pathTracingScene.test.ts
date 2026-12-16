@@ -87,6 +87,8 @@ describe('physical path tracing scene', () => {
     expect(geometry.boundingBox!.min.x).toBe(-2.5);
     expect(geometry.boundingBox!.max.x).toBe(2.5);
     expect(geometry.boundingBox!.max.y).toBe(1);
+    expect(geometry.attributes.color.itemSize).toBe(4);
+    expect(geometry.attributes.color.getW(0)).toBe(1);
     expect(geometry.attributes.color.getX(0)).toBe(1);
     expect(geometry.attributes.color.getY(source.attributes.position.count)).toBe(1);
     for (const attribute of Object.values(geometry.attributes)) expect(Array.from(attribute.array).every(Number.isFinite)).toBe(true);
@@ -197,4 +199,61 @@ describe('physical path tracing scene', () => {
     box.geometry.dispose();
     box.material.dispose();
   });
+});
+
+it('shares indices within a surface and isolates vertices at material boundaries', () => {
+  const scene = new THREE.Scene(), sun = new THREE.DirectionalLight();
+  const geometry = new THREE.PlaneGeometry(2, 1, 2, 1);
+  geometry.addGroup(0, 6, 0);
+  geometry.addGroup(6, 6, 1);
+  const surfaces = [0xff0000, 0x0000ff].map(color => new THREE.MeshStandardMaterial({ color }));
+  scene.add(new THREE.Mesh(geometry, surfaces));
+  const physical = createPathTracingScene({ scene,
+    sunlight: { sun, density: 0, distance: 20, groundHeight: 0, heightFalloff: 0 }, dispose() {} });
+  try {
+    const parts = physical.scene.children.filter((o): o is THREE.Mesh => o instanceof THREE.Mesh);
+    expect(parts).toHaveLength(2);
+    parts.forEach(({ geometry: part, material }, slot) => {
+      expect(part.attributes.position.count).toBe(4);
+      expect(part.index?.count).toBe(6);
+      expect((material as THREE.MeshStandardMaterial).color.getHex()).toBe(surfaces[slot].color.getHex());
+      for (let i = 0; i < 6; i++) {
+        const index = part.index!.getX(i), source = geometry.index!.getX(6 * slot + i);
+        expect(part.attributes.uv.getX(index)).toBe(geometry.attributes.uv.getX(source));
+        expect(part.attributes.position.getY(index)).toBe(geometry.attributes.position.getY(source));
+      }
+    });
+  } finally {
+    physical.dispose();
+    geometry.dispose();
+    surfaces.forEach(material => material.dispose());
+  }
+});
+
+it('reuses instance UVs and normalized RGBA without accumulating tint between copies', () => {
+  const source = new THREE.PlaneGeometry(1,1).toNonIndexed();
+  const count = source.attributes.position.count;
+  source.setAttribute('color',new THREE.Uint8BufferAttribute(Array(count).fill([255,128,64,127]).flat(),4,true));
+  const material = new THREE.MeshStandardMaterial();
+  const mesh = new THREE.InstancedMesh(source,material,3);
+  for (const tint of [false,true]) {
+    if (tint) {
+      mesh.setColorAt(0,new THREE.Color(.5,0,1));
+      mesh.setColorAt(1,new THREE.Color(1,.5,0));
+      mesh.setColorAt(2,new THREE.Color(1,1,1));
+    }
+    const baked = bakeInstances(mesh);
+    const {uv,color} = baked.attributes;
+    expect(baked.index!.array).toBeInstanceOf(Uint16Array);
+    for(let i=0;i<3*count;i++) {
+      expect(uv.getX(i)).toBe(source.attributes.uv.getX(i%count));
+      expect(uv.getY(i)).toBe(source.attributes.uv.getY(i%count));
+      expect(color.getW(i)).toBeCloseTo(127/255);
+    }
+    expect(color.getX(0)).toBe(tint ? .5 : 1);
+    expect(color.getY(count)).toBeCloseTo((tint ? 64 : 128)/255);
+    expect(color.getY(2*count)).toBeCloseTo(128/255);
+    baked.dispose();
+  }
+  source.dispose(); material.dispose(); mesh.dispose();
 });

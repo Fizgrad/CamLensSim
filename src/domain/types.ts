@@ -76,7 +76,7 @@ export interface ViewSettings {
   motionTime?: number;
   followMotion?: boolean;
   focusSound: boolean;
-  renderMode: 'realtime' | 'pathtraced' | 'multiframe';
+  renderMode: 'realtime' | 'pathtraced' | 'webgpu' | 'multiframe';
   grid: boolean;
   depthOfField: boolean;
   quality: RenderQuality;

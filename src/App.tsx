@@ -113,6 +113,7 @@ export function App() {
                     <option value="realtime">实时</option>
                     <option value="multiframe">多帧</option>
                     <option value="pathtraced">光追</option>
+                    <option value="webgpu">WebGPU 光追（实验）</option>
                   </select>
                 </label>
                 <label className="quality-control">

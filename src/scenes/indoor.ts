@@ -4,7 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { DEFAULT_POSE_LIMITS } from '../domain/camera';
 import { DEFAULT_FOCUS_POINT, DEFAULT_POSE } from '../data/equipment';
 import type { SceneDefinition } from './types';
-import { ceramicGeometry, createModeling, disposeScene } from './modeling';
+import { ceramicGeometry, createModeling, disposeScene, leafGeometry } from './modeling';
 import { blossomGeometry, foliageMaterial } from './botanical';
 import { makeBroadleafTree } from './helpers';
 import { applyAfternoonSky, positionAfternoonSun } from './afternoonSky';
@@ -18,7 +18,6 @@ import {
   createPlasterSurface,
   createStonewareSurface,
   createWoodSurface,
-  type SurfaceTextures,
 } from './textures';
 
 /** World units are metres; the subject table top sits at y = 0.78. */
@@ -78,38 +77,21 @@ export const indoorScene: SceneDefinition = {
     { id: 'backdrop', label: '远景 · 画框', position: { x: 0.78, y: 1.7, z: -2.56 } },
   ],
   create(context) {
-    const detail = context?.print ? 2 : 1;
+    const detail = context?.print ? 2 : 1.5;
     const scene = new THREE.Scene();
     const sky = applyAfternoonSky(scene, 'indoor');
 
-    const geometries = new Set<THREE.BufferGeometry>();
-    const materials = new Set<THREE.Material>();
-    const textures = new Set<THREE.Texture>();
-
-    const registerTextures = (surface: SurfaceTextures) => {
-      textures.add(surface.map);
-      textures.add(surface.normalMap);
-      if (surface.roughnessMap) textures.add(surface.roughnessMap);
-      return surface;
-    };
-
-    const plaster = registerTextures(createPlasterSurface());
-    const wood = registerTextures(createWoodSurface(detail));
-    const linen = registerTextures(createLinenSurface(detail));
-    const stoneware = registerTextures(createStonewareSurface(317, [0.79, 0.46, 0.28], detail));
-    const tealWare = registerTextures(createStonewareSurface(613, [0.23, 0.40, 0.29], detail));
-    const ashWare = registerTextures(createStonewareSurface(827, [0.52, 0.5, 0.45], detail));
-    const paper = registerTextures(createPaperSurface());
+    const plaster = createPlasterSurface();
+    const wood = createWoodSurface(detail);
+    const linen = createLinenSurface(2);
+    const stoneware = createStonewareSurface(317, [0.79, 0.46, 0.28], detail);
+    const tealWare = createStonewareSurface(613, [0.23, 0.40, 0.29], detail);
+    const ashWare = createStonewareSurface(827, [0.52, 0.5, 0.45], detail);
+    const paper = createPaperSurface();
     const artworkTexture = createArtworkTexture();
     const contactTexture = createContactShadowTexture();
-    textures.add(artworkTexture);
-    textures.add(contactTexture);
 
-    const material = (parameters: THREE.MeshPhysicalMaterialParameters) => {
-      const item = new THREE.MeshPhysicalMaterial(parameters);
-      materials.add(item);
-      return item;
-    };
+    const material = (parameters: THREE.MeshPhysicalMaterialParameters) => new THREE.MeshPhysicalMaterial(parameters);
 
     const plasterMaterial = material({
       map: plaster.map,
@@ -205,14 +187,12 @@ export const indoorScene: SceneDefinition = {
       roughness: 0.62,
       metalness: 0,
       side: THREE.DoubleSide,
-      vertexColors: true,
     });
     const stemMaterial = material({ color: '#5f4c37', roughness: 0.85 });
-    const grassMaterial = material({
+    const huskMaterial = material({
       color: '#ffffff',
       roughness: 0.7,
       side: THREE.DoubleSide,
-      vertexColors: true,
     });
     const artworkMaterial = material({
       map: artworkTexture,
@@ -234,14 +214,42 @@ export const indoorScene: SceneDefinition = {
       item.castShadow = castShadow;
       item.receiveShadow = true;
       parent.add(item);
-      geometries.add(geometry);
       return item;
     };
 
     // ---------------------------------------------------------------- room ---
     // Solid room walls leave a real opening for the window and sunlight.
     const room = createModeling(scene);
-    room.mesh(new THREE.PlaneGeometry(10, 12).rotateX(-Math.PI / 2), plasterMaterial);
+    // Staggered oak boards share a single mesh. Different grain windows and
+    // shallow bevels keep joints visible at low camera angles.
+    const floor = woodMaterial.clone();
+    floor.color.setRGB(3.3, 4.2, 5.3);
+    floor.roughness = .86;
+    floor.normalScale.setScalar(.07);
+    floor.clearcoat = .05;
+    floor.vertexColors = true;
+    const boards = [], rng = seededRandom(231);
+    for (let row=0;row<45;row++) {
+      const offset = (row*.618 % 1)*2.4;
+      for (let j=0;j<5;j++) {
+        const start = Math.max(-4.5,-4.5-offset+j*2.4);
+        const end = Math.min(4.5,-4.5-offset+(j+1)*2.4);
+        if (end-start < .01) continue;
+        const board = new RoundedBoxGeometry(end-start-.001,.022,.179,1,.002);
+        const {position:p,uv} = board.attributes;
+        const tint = new Float32Array(p.count*3);
+        const u = rng(), v = rng(), tone = .84+.28*rng();
+        for (let k=0;k<p.count;k++) {
+          uv.setXY(k,u+p.getX(k)/2.5,v+p.getZ(k)/1.45);
+          tint[3*k]=tone; tint[3*k+1]=tone; tint[3*k+2]=tone;
+        }
+        board.setAttribute('color',new THREE.BufferAttribute(tint,3));
+        boards.push(board.translate((start+end)/2,-.011,-2.61+row*.18));
+      }
+    }
+    room.mesh(mergeGeometries(boards,false)!,floor).name='oak-floor';
+    boards.forEach(board=>board.dispose());
+    room.mesh(new THREE.PlaneGeometry(10,12).rotateX(-Math.PI/2),darkWoodMaterial,[0,-.023,0]);
     room.box(plasterMaterial, [-3.235, 1.8, -2.64], [2.53, 3.6, 0.08], 0.002);
     room.box(plasterMaterial, [1.83, 1.8, -2.64], [5.33, 3.6, 0.08], 0.002);
     room.box(plasterMaterial, [-1.40, 0.455, -2.64], [1.13, 0.91, 0.08], 0.002);
@@ -261,23 +269,21 @@ export const indoorScene: SceneDefinition = {
     // ----------------------------------------------------------------- table ---
     const tableGroup = new THREE.Group();
     scene.add(tableGroup);
-    const topGeometry = new THREE.CylinderGeometry(0.84, 0.84, 0.062, 96, 1);
+    const topGeometry = new THREE.CylinderGeometry(0.84, 0.84, 0.062, 160, 1);
     const tableTop = new THREE.Mesh(topGeometry, woodMaterial);
     tableTop.name = 'tabletop';
     tableTop.position.set(0, TABLE_TOP - 0.031, 0);
     tableTop.castShadow = true;
     tableTop.receiveShadow = true;
     tableGroup.add(tableTop);
-    geometries.add(topGeometry);
     // A small rounded rim keeps the tabletop silhouette from looking extruded.
-    const rimGeometry = new THREE.TorusGeometry(0.83, 0.014, 10, 96);
+    const rimGeometry = new THREE.TorusGeometry(0.83, 0.014, 16, 160);
     const tableRim = new THREE.Mesh(rimGeometry, woodMaterial);
     tableRim.rotation.x = Math.PI / 2;
     tableRim.position.set(0, TABLE_TOP - 0.014, 0);
     tableRim.castShadow = true;
     tableRim.receiveShadow = true;
     tableGroup.add(tableRim);
-    geometries.add(rimGeometry);
     const pedestalProfile: Array<[number, number]> = [
       [0, 0],
       [0.36, 0],
@@ -297,7 +303,6 @@ export const indoorScene: SceneDefinition = {
     pedestalMesh.castShadow = true;
     pedestalMesh.receiveShadow = true;
     tableGroup.add(pedestalMesh);
-    geometries.add(pedestal);
     addContactShadow(tableGroup, contactTexture, 0, 0.004, 0, 2.6, 2.6, 0.34);
     addContactShadow(tableGroup, contactTexture, 0, TABLE_TOP + 0.003, 0, 0.9, 0.9, 0.22);
 
@@ -326,7 +331,6 @@ export const indoorScene: SceneDefinition = {
     cloth.castShadow = true;
     cloth.receiveShadow = true;
     scene.add(cloth);
-    geometries.add(clothGeometry);
     // Short linen tassels follow the deformed front hem, including its folds.
     const fringe = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.00065, 0.00125, 1, 5),
       linenMaterial, 224);
@@ -368,7 +372,7 @@ export const indoorScene: SceneDefinition = {
       [0.166, 0.093], [0.124, 0.04], [0, 0.03],
     ];
     // Keep fine wheel marks in the glaze normal map, independent of tessellation.
-    const vaseGeometry = ceramicGeometry(vaseProfile, 144, .00012);
+    const vaseGeometry = ceramicGeometry(vaseProfile, 192, .000075);
     const wall = vaseGeometry.attributes.position;
     const glaze = new Float32Array(wall.count * 3);
     const clay = new THREE.Color('#d49978'), ivory = new THREE.Color('#fff5df');
@@ -386,22 +390,14 @@ export const indoorScene: SceneDefinition = {
 
     const blossomPoints: THREE.Vector3[] = [];
     const stemGeometries: THREE.BufferGeometry[] = [];
-    const leafGeometries: THREE.BufferGeometry[] = [];
-    const leafBase = new THREE.ShapeGeometry(
-      (() => {
-        const shape = new THREE.Shape();
-        shape.moveTo(0, -0.5);
-        shape.quadraticCurveTo(0.27, -0.1, 0.1, 0.24);
-        shape.quadraticCurveTo(0.02, 0.5, 0, 0.66);
-        shape.quadraticCurveTo(-0.02, 0.5, -0.1, 0.24);
-        shape.quadraticCurveTo(-0.27, -0.1, 0, -0.5);
-        return shape;
-      })(),
-      8,
-    );
     const random = seededRandom(9127);
     const vaseMouth = new THREE.Vector3(-0.18, TABLE_TOP + 0.57, -0.05);
-    const stemCount = 12;
+    const stemCount = 12, leavesPerStem = 18;
+    const leafBase = leafGeometry(18).translate(0, -.5, 0);
+    const foliage = new THREE.InstancedMesh(leafBase, leafMaterial, stemCount * leavesPerStem);
+    foliage.castShadow = foliage.receiveShadow = true;
+    scene.add(foliage);
+    const leafPose = new THREE.Object3D(), leafTint = new THREE.Color();
     for (let s = 0; s < stemCount; s++) {
       const angle = (s / stemCount) * Math.PI * 2 + random() * 0.5;
       const reach = 0.85 + random() * 0.42;
@@ -427,9 +423,9 @@ export const indoorScene: SceneDefinition = {
           ),
         );
       const curve = new THREE.QuadraticBezierCurve3(start, control, tip);
-      const tube = new THREE.TubeGeometry(curve, 22, 0.0042, 5, false);
+      const tube = new THREE.TubeGeometry(curve, 24, 0.0042, 10, false);
       stemGeometries.push(tube);
-      const leaves = 18;
+      const leaves = leavesPerStem;
       for (let i = 0; i < leaves; i++) {
         const t = 0.2 + (i / (leaves - 1)) * 0.74;
         const point = curve.getPoint(t);
@@ -438,36 +434,14 @@ export const indoorScene: SceneDefinition = {
             new THREE.Vector3((random() - 0.5) * 0.055, (random() - 0.5) * 0.055, (random() - 0.5) * 0.055)));
         }
         const side = i % 2 === 0 ? 1 : -1;
-        const leaf = leafBase.clone();
-        const hueShift = random();
-        const color = new THREE.Color().setHSL(
-          0.2 + hueShift * 0.06,
-          0.2 + random() * 0.14,
-          0.29 + random() * 0.13,
-        );
-        const colors = new Float32Array(leaf.attributes.position.count * 3);
-        for (let v = 0; v < leaf.attributes.position.count; v++) {
-          colors[v * 3] = color.r;
-          colors[v * 3 + 1] = color.g;
-          colors[v * 3 + 2] = color.b;
-        }
-        leaf.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-        const scale = 0.083 + random() * 0.042;
-        const matrix = new THREE.Matrix4();
-        const quaternion = new THREE.Quaternion().setFromEuler(
-          new THREE.Euler(
-            0.5 + random() * 0.6,
-            angle + side * 0.9 + random() * 0.5,
-            side * (0.9 + random() * 0.6),
-          ),
-        );
-        matrix.compose(
-          point.clone().add(new THREE.Vector3(Math.cos(angle) * 0.016, 0, Math.sin(angle) * 0.016)),
-          quaternion,
-          new THREE.Vector3(scale * 0.72, scale, scale),
-        );
-        leaf.applyMatrix4(matrix);
-        leafGeometries.push(leaf);
+        const slot = s * leavesPerStem + i;
+        foliage.setColorAt(slot, leafTint.setHSL(.2 + random() * .06, .2 + random() * .14, .29 + random() * .13));
+        const scale = .083 + random() * .042;
+        leafPose.rotation.set(.5 + random() * .6, angle + side * .9 + random() * .5, side * (.9 + random() * .6));
+        leafPose.position.set(point.x + Math.cos(angle) * .016, point.y, point.z + Math.sin(angle) * .016);
+        leafPose.scale.set(.60 * scale, 1.16 * scale, scale);
+        leafPose.updateMatrix();
+        foliage.setMatrixAt(slot, leafPose.matrix);
       }
     }
     const mergedStems = mergeGeometries(stemGeometries, false);
@@ -476,19 +450,7 @@ export const indoorScene: SceneDefinition = {
       const stems = new THREE.Mesh(mergedStems, stemMaterial);
       stems.castShadow = true;
       scene.add(stems);
-      geometries.add(mergedStems);
     }
-    const mergedLeaves = mergeGeometries(leafGeometries, false);
-    leafGeometries.forEach((item) => item.dispose());
-    leafBase.dispose();
-    if (mergedLeaves) {
-      const leaves = new THREE.Mesh(mergedLeaves, leafMaterial);
-      leaves.castShadow = true;
-      leaves.receiveShadow = true;
-      scene.add(leaves);
-      geometries.add(mergedLeaves);
-    }
-
     // ------------------------------------------------------------- pitcher ---
     const pitcherProfile: Array<[number, number]> = [
       [0, 0],
@@ -508,7 +470,7 @@ export const indoorScene: SceneDefinition = {
       [0.08, 0.024],
       [0, 0.024],
     ];
-    const pitcherGeometry = ceramicGeometry(pitcherProfile, 120, .00015);
+    const pitcherGeometry = ceramicGeometry(pitcherProfile, 176, .000085);
     // Pull both walls of the lip opposite the handle into a pouring spout.
     const rim = pitcherGeometry.attributes.position;
     for (let i = 0; i < rim.count; i++) {
@@ -532,7 +494,7 @@ export const indoorScene: SceneDefinition = {
       new THREE.Vector3(0.21, 0.13, 0),
       new THREE.Vector3(0.125, 0.055, 0),
     ]);
-    const handleGeometry = new THREE.TubeGeometry(handleCurve, 40, 0.011, 16, false);
+    const handleGeometry = new THREE.TubeGeometry(handleCurve, 60, 0.011, 24, false);
     add(handleGeometry, tealMaterial, 0.36, TABLE_TOP + 0.004, 0.06);
     addContactShadow(scene, contactTexture, 0.36, TABLE_TOP + 0.006, 0.06, 0.42, 0.42, 0.28);
 
@@ -551,7 +513,7 @@ export const indoorScene: SceneDefinition = {
     ];
     const bowlGeometry = ceramicGeometry(bowlProfile);
     add(bowlGeometry, brassMaterial, 0.42, TABLE_TOP + 0.004, 0.44);
-    const fruit = new THREE.SphereGeometry(0.059, 40, 28);
+    const fruit = new THREE.SphereGeometry(0.059, 64, 44);
     const skin = fruit.attributes.position;
     for (let i = 0; i < skin.count; i++) {
       const radius = Math.hypot(skin.getX(i), skin.getZ(i));
@@ -577,7 +539,6 @@ export const indoorScene: SceneDefinition = {
       fig.add(stem);
       fig.rotation.z = (fx - 0.42) * -3.5;
       scene.add(fig);
-      geometries.add(fig.geometry);
     }
     addContactShadow(scene, contactTexture, 0.42, TABLE_TOP + 0.006, 0.44, 0.5, 0.5, 0.26);
 
@@ -611,7 +572,6 @@ export const indoorScene: SceneDefinition = {
       pages.castShadow = true;
       pages.receiveShadow = true;
       group.add(pages);
-      geometries.add(pages.geometry);
       const coverMaterial = bookMaterials[index % bookMaterials.length];
       const topCover = new THREE.Mesh(
         new RoundedBoxGeometry(width, height * 0.16, depth, 2, 0.005),
@@ -621,7 +581,6 @@ export const indoorScene: SceneDefinition = {
       topCover.castShadow = true;
       topCover.receiveShadow = true;
       group.add(topCover);
-      geometries.add(topCover.geometry);
       const bottomCover = new THREE.Mesh(
         new RoundedBoxGeometry(width, height * 0.16, depth, 2, 0.005),
         coverMaterial,
@@ -630,7 +589,6 @@ export const indoorScene: SceneDefinition = {
       bottomCover.castShadow = true;
       bottomCover.receiveShadow = true;
       group.add(bottomCover);
-      geometries.add(bottomCover.geometry);
       const spine = new THREE.Mesh(
         new RoundedBoxGeometry(height * 0.9, height * 0.86, depth * 0.98, 2, 0.004),
         coverMaterial,
@@ -639,7 +597,6 @@ export const indoorScene: SceneDefinition = {
       spine.position.set(-width * 0.5, height * 0.5, 0);
       spine.castShadow = true;
       group.add(spine);
-      geometries.add(spine.geometry);
       stackY += height;
     });
     addContactShadow(scene, contactTexture, -0.66, TABLE_TOP + 0.006, 0.22, 0.6, 0.5, 0.26);
@@ -683,7 +640,6 @@ export const indoorScene: SceneDefinition = {
       const branchMesh = new THREE.Mesh(mergedBranches, stemMaterial);
       branchMesh.castShadow = true;
       scene.add(branchMesh);
-      geometries.add(mergedBranches);
     }
 
     // ------------------------------------------------ bokeh light strand ---
@@ -694,9 +650,7 @@ export const indoorScene: SceneDefinition = {
       emissive: new THREE.Color(50, 28, 12),
       toneMapped: false,
     });
-    materials.add(bulbMaterial);
     const bulbGeometry = new THREE.SphereGeometry(0.016, 16, 10);
-    geometries.add(bulbGeometry);
     const bulbs: Array<[number, number, number]> = [
       [1.02, 1.28, -2.35],
       [1.24, 1.14, -2.34],
@@ -744,78 +698,54 @@ export const indoorScene: SceneDefinition = {
     frameOuter.castShadow = true;
     frameOuter.receiveShadow = true;
     frameGroup.add(frameOuter);
-    geometries.add(frameOuter.geometry);
     const matBoard = new THREE.Mesh(new RoundedBoxGeometry(0.54, 0.74, 0.02, 2, 0.004), paperMaterial);
     matBoard.position.z = 0.014;
     frameGroup.add(matBoard);
-    geometries.add(matBoard.geometry);
     const print = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.56), artworkMaterial);
     print.position.z = 0.028;
     print.receiveShadow = true;
     frameGroup.add(print);
-    geometries.add(print.geometry);
 
     // -------------------------------------------------------- foreground set ---
-    const grassGeometries: THREE.BufferGeometry[] = [];
-    const bladeShape = new THREE.Shape();
-    bladeShape.moveTo(-0.012, 0);
-    bladeShape.quadraticCurveTo(0.016, 0.45, 0.004, 1);
-    bladeShape.quadraticCurveTo(-0.018, 0.45, -0.012, 0);
-    const bladeBase = new THREE.ShapeGeometry(bladeShape, 6);
-    const bladeCluster = (
-      origin: THREE.Vector3,
-      count: number,
-      height: number,
-      spread: number,
-      seed: number,
-    ) => {
-      const rand = seededRandom(seed);
-      for (let i = 0; i < count; i++) {
-        const blade = bladeBase.clone();
-        const hue = 0.095 + rand() * 0.045;
-        const color = new THREE.Color().setHSL(hue, 0.28, 0.14 + rand() * 0.08);
-        const colors = new Float32Array(blade.attributes.position.count * 3);
-        for (let v = 0; v < blade.attributes.position.count; v++) {
-          colors[v * 3] = color.r;
-          colors[v * 3 + 1] = color.g;
-          colors[v * 3 + 2] = color.b;
+    // Dried seed heads emerge from a real neck and curve under their own weight.
+    const pot = ceramicGeometry([[0,0],[.095,0],[.14,.08],[.118,.26],[.055,.36],
+      [.055,.39],[.047,.392],[.044,.353],[.09,.19],[.07,.035],[0,.035]],80);
+    const reedStems: THREE.BufferGeometry[] = [];
+    const grains = new THREE.InstancedMesh(new THREE.SphereGeometry(1,6,4),huskMaterial,19*36);
+    const husk = new THREE.Object3D(), huskTint = new THREE.Color();
+    let slot=0;
+    for(const [x,z,count,height] of [[-.8,1.02,11,1.52],[.8,1.05,8,1.22]]) {
+      room.mesh(pot,ashMaterial,[x,0,z]);
+      const random = seededRandom(x<0 ? 5521 : 8837);
+      for(let i=0;i<count;i++) {
+        const angle=i*2.4, dx=Math.cos(angle), dz=Math.sin(angle);
+        const rise=height*(.68+.35*random()), reach=.075+.25*random();
+        const curve = new THREE.QuadraticBezierCurve3(
+          new THREE.Vector3(x,.30,z),
+          new THREE.Vector3(x+.025*dx,rise*.78,z+.025*dz),
+          new THREE.Vector3(x+reach*dx,rise,z+reach*dz));
+        reedStems.push(new THREE.TubeGeometry(curve,18,.0022,5,false));
+        for(let j=0;j<36;j++) {
+          const t=j/36, a=j*2.4;
+          const radius=.004+.013*Math.sin(Math.PI*t);
+          curve.getPointAt(.78+.22*t,husk.position);
+          husk.position.x+=Math.cos(a)*radius;
+          husk.position.z+=Math.sin(a)*radius;
+          husk.rotation.set(Math.sin(a)*.5,0,-Math.cos(a)*.5);
+          husk.scale.set(.003,.016+random()*.014,.0026);
+          husk.updateMatrix();
+          grains.setMatrixAt(slot,husk.matrix);
+          grains.setColorAt(slot++,huskTint.setHSL(.09+.025*random(),.34,.3+.27*random()));
         }
-        blade.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-        const angle = rand() * Math.PI * 2;
-        const lean = spread * (0.3 + rand() * 0.7);
-        const matrix = new THREE.Matrix4();
-        matrix.compose(
-          origin
-            .clone()
-            .add(new THREE.Vector3((rand() - 0.5) * 0.16, 0, (rand() - 0.5) * 0.16)),
-          new THREE.Quaternion().setFromEuler(
-            new THREE.Euler(
-              Math.cos(angle) * lean,
-              rand() * Math.PI,
-              Math.sin(angle) * lean,
-            ),
-          ),
-          new THREE.Vector3(0.65 + rand() * 0.35, height * (0.6 + rand() * 0.6), 1),
-        );
-        blade.applyMatrix4(matrix);
-        grassGeometries.push(blade);
       }
-    };
-    bladeCluster(new THREE.Vector3(-0.8, 0, 1.02), 11, 1.55, 0.24, 5521);
-    bladeCluster(new THREE.Vector3(0.8, 0, 1.05), 8, 1.2, 0.2, 8837);
-    const mergedGrass = mergeGeometries(grassGeometries, false);
-    grassGeometries.forEach((item) => item.dispose());
-    bladeBase.dispose();
-    if (mergedGrass) {
-      const grass = new THREE.Mesh(mergedGrass, grassMaterial);
-      grass.castShadow = true;
-      grass.receiveShadow = true;
-      scene.add(grass);
-      geometries.add(mergedGrass);
     }
+    room.mesh(mergeGeometries(reedStems,false)!,stemMaterial);
+    reedStems.forEach(stem=>stem.dispose());
+    grains.castShadow=grains.receiveShadow=true;
+    scene.add(grains);
 
     const blossomMaterial = material({ color: '#fffaf0', roughness: 0.75, vertexColors: true, side: THREE.DoubleSide });
-    const flowers = new THREE.InstancedMesh(blossomGeometry(), blossomMaterial, blossomPoints.length);
+    const flowers = new THREE.InstancedMesh(blossomGeometry(5, true), blossomMaterial, blossomPoints.length);
     flowers.name = 'white-flowering-branches';
     const flowerTransform = new THREE.Object3D();
     blossomPoints.forEach((point, index) => {
@@ -836,7 +766,6 @@ export const indoorScene: SceneDefinition = {
     scene.add(windowGroup);
     const window = createModeling(windowGroup);
     const daylight = new THREE.MeshPhysicalMaterial({ color: '#f5fbff', transmission: 1, thickness: 0.004, ior: 1.5, roughness: 0.04, depthWrite: false, side: THREE.DoubleSide });
-    materials.add(daylight);
     for (const x of [-0.55, 0.55]) window.box(darkWoodMaterial, [x, 0, 0], [0.06, 1.70, 0.07], 0.008);
     for (const y of [-0.82, 0.82]) window.box(darkWoodMaterial, [0, y, 0], [1.13, 0.06, 0.07], 0.008);
     const glazing = window.mesh(new THREE.PlaneGeometry(1.04, 1.61), daylight, [0, 0, 0.043]);
@@ -847,12 +776,13 @@ export const indoorScene: SceneDefinition = {
     for (const x of [-0.49, 0, 0.49]) window.box(darkWoodMaterial, [x, 0, 0.065], [0.025, 1.55, 0.03], 0.003);
     for (const y of [-0.76, 0, 0.76]) window.box(darkWoodMaterial, [0, y, 0.065], [1, 0.025, 0.03], 0.003);
     window.box(woodMaterial, [0, -0.86, 0.08], [1.23, 0.055, 0.25], 0.012);
+    window.tube(brassMaterial,[[-1.05,.82,.20],[-.3,.82,.20],[.72,.82,.20]],.013,8);
     const curtainGeometry = new THREE.PlaneGeometry(0.54, 2.55, 48, 60);
     const curtainPositions = curtainGeometry.attributes.position;
     for (let i = 0; i < curtainPositions.count; i++) {
       const x = curtainPositions.getX(i), y = curtainPositions.getY(i);
-      curtainPositions.setZ(i, Math.sin(x * 58) * (0.025 + (1.3 - y) * 0.008));
-      curtainPositions.setX(i, x + Math.sin(y * 1.5) * 0.06);
+      curtainPositions.setZ(i, Math.sin(x*58+.35*Math.sin(y*3+x*4))*(.026+(1.3-y)*.008)+.006*Math.cos(x*116+y));
+      curtainPositions.setX(i, x*(1-.13*y) + Math.sin(y * 1.5) * 0.06);
     }
     curtainGeometry.computeVertexNormals();
     model.mesh(curtainGeometry, linenMaterial, [-2.05, 1.29, -2.34]);
@@ -860,6 +790,18 @@ export const indoorScene: SceneDefinition = {
     model.box(plasterMaterial, [0, 0.09, -2.52], [8.5, 0.18, 0.05], 0.008);
     model.box(darkWoodMaterial, [0, 0.017, -2.47], [8.5, 0.025, 0.035], 0.004);
 
+    // A low cabinet at the side wall anchors wide compositions.
+    for (const x of [2.44,3.72]) for (const z of [-2.34,-2.01]) {
+      model.box(darkWoodMaterial,[x,.10,z],[.058,.2,.058],.006);
+    }
+    model.box(woodMaterial,[3.08,.43,-2.18],[1.50,.50,.47],.009);
+    model.box(woodMaterial,[3.08,.70,-2.18],[1.56,.04,.51],.009);
+    for (const x of [2.71,3.45]) {
+      model.box(darkWoodMaterial,[x,.43,-1.93],[.723,.47,.033],.005);
+      model.ellipsoid(brassMaterial,[x,.55,-1.902],[.018,.018,.014],16);
+    }
+    model.mesh(pot,tealMaterial,[3.49,.72,-2.16]).scale.set(.93,1.25,.93);
+    model.mesh(bowlGeometry,ashMaterial,[2.85,.72,-2.14]);
     // A hollow cup, saucer, tea surface and fine handle replace solid primitive props.
     const cupPosition = new THREE.Vector3(0.05, TABLE_TOP + 0.012, 0.50);
     const saucer = ceramicGeometry([[0, 0], [0.07, 0], [0.105, 0.012], [0.11, 0.022], [0.105, 0.026], [0.06, 0.015], [0, 0.015]]);

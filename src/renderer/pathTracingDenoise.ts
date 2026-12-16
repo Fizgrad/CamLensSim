@@ -89,7 +89,7 @@ export class PathTracingDenoiser {
   });
   private readonly quad = new FullScreenQuad(this.material);
 
-  render(renderer: THREE.WebGLRenderer, source: THREE.WebGLRenderTarget, depth: THREE.Texture,
+  render(renderer: THREE.WebGLRenderer, source: Pick<THREE.WebGLRenderTarget, 'width' | 'height' | 'texture'>, depth: THREE.Texture,
     guide: THREE.Texture, camera: THREE.PerspectiveCamera, samples: number) {
     for (const target of this.targets) {
       if (target.width !== source.width || target.height !== source.height) target.setSize(source.width, source.height);

@@ -41,3 +41,16 @@ it('keeps repeated foliage free of collapsed faces within its per-instance budge
     geometry.dispose();
   }
 });
+
+it('preserves curved foreground petals and leaf tips without collapsed faces', () => {
+  const bloom = blossomGeometry(5, true);
+  const leaf = leafGeometry(18);
+  for (const geometry of [bloom,leaf]) {
+    expect(minFaceArea(geometry)).toBeGreaterThan(1e-10);
+    expect(geometry.index!.count / 3).toBeLessThanOrEqual(192);
+    expect(geometry.attributes.normal.count).toBe(geometry.attributes.position.count);
+    geometry.computeBoundingBox();
+    expect(geometry.boundingBox!.max.z - geometry.boundingBox!.min.z).toBeGreaterThan(.08);
+    geometry.dispose();
+  }
+});

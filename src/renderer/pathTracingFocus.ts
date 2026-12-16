@@ -62,7 +62,7 @@ function installPupil(source:string) {
   `);
 }
 
-export function installPlanarFocus(material: THREE.ShaderMaterial, pupil?:ReturnType<typeof pupilUniforms>) {
+export function installPlanarFocus(material: THREE.ShaderMaterial, pupil?:ReturnType<typeof pupilUniforms>, compile = true) {
   planarFocusShader(material.fragmentShader); // Fail before the first render if the library changes.
   const previousCompile = material.onBeforeCompile;
   const previousKey = material.customProgramCacheKey();
@@ -75,16 +75,16 @@ export function installPlanarFocus(material: THREE.ShaderMaterial, pupil?:Return
     }
   };
   material.customProgramCacheKey = () => `${previousKey}:planar-lens-focus-v1${pupil ? ":clipped-iris" : ""}`;
-  material.needsUpdate = true;
+  if (compile) material.needsUpdate = true;
 }
 
 /** Both interactive and full-resolution tracers must use the same camera model. */
-export function installTracerPlanarFocus(tracer: WebGLPathTracer, pupil?:ReturnType<typeof pupilUniforms>) {
+export function installTracerPlanarFocus(tracer: WebGLPathTracer, pupil?:ReturnType<typeof pupilUniforms>, compile = true) {
   const internals = tracer as unknown as {
     _pathTracer?: { material: THREE.ShaderMaterial };
     _lowResPathTracer?: { material: THREE.ShaderMaterial };
   };
   const materials = [internals._pathTracer?.material, internals._lowResPathTracer?.material];
   if (materials.some(material => !material?.isShaderMaterial)) throw new Error('光追库不支持当前对焦适配');
-  for (const material of materials) installPlanarFocus(material!,pupil);
+  for (const material of materials) installPlanarFocus(material!,pupil,compile);
 }

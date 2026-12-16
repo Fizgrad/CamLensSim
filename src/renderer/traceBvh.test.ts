@@ -5,12 +5,12 @@ import { traceBvhBuilder } from './traceBvh';
 afterEach(() => vi.restoreAllMocks());
 afterEach(() => vi.unstubAllGlobals());
 
-it('keeps the original index and ray hits if a worker cannot start', async () => {
+it.each([false, true])('keeps the original index and ray hits on local fallback (print %s)', async print => {
   vi.stubGlobal('Worker', class { constructor() { throw new Error('disabled'); } });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   const geometry = new BoxGeometry();
   const index = geometry.index!.array.slice();
-  const bvh = await traceBvhBuilder(new AbortController().signal).generate(geometry);
+  const bvh = await traceBvhBuilder(new AbortController().signal, print).generate(geometry);
   expect(bvh.raycastFirst(new Ray(new Vector3(0, 0, 1), new Vector3(0, 0, -1)), DoubleSide)?.distance).toBeCloseTo(0.5);
   expect(geometry.index!.array).toEqual(index);
 });

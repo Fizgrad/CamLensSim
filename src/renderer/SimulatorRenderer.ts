@@ -1,3 +1,6 @@
+import type { ComputePreview } from './computePreview';
+import { filmOutput, glowShader } from './photographicLight';
+import { PreviewBudget } from './previewBudget';
 import { highlightPass } from './highlights';
 import type { RenderTile } from '../photography/tiles';
 import { exposureSamples, pendulumPosition } from '../photography/sampling';
@@ -27,7 +30,7 @@ import type {
 import { exposureScale, exposureValue, workingFovDeg, tiltFocusModel } from '../optics/calculate';
 import type { SceneDefinition, SceneInstance } from '../scenes/types';
 import {
-  bokehShader,
+  bokehShader, movingViewShader,
   defocusResolveShader,
   behindForegroundShader,
   backgroundFillShader,
@@ -104,7 +107,9 @@ interface LensUniforms {
 }
 
 export class SimulatorRenderer {
-  private pathPreview: PathTracingPreview | null = null;
+  private pathPreview: PathTracingPreview | ComputePreview | null = null;
+  private computeRequested = false;
+  private computeFailed = false;
   private traceRequested = false;
   private traceSupported = true;
   private traceBuild: AbortController | null = null;
@@ -156,6 +161,18 @@ export class SimulatorRenderer {
   private readonly sunlightMaterial: THREE.ShaderMaterial | null;
   private sunlightTarget: THREE.WebGLRenderTarget | null = null;
 
+  private readonly glowMaterial: THREE.ShaderMaterial;
+  private glowTarget?: THREE.WebGLRenderTarget;
+  private previousTarget?: THREE.WebGLRenderTarget;
+  private previousView = new THREE.Matrix4();
+  private historyValid = false;
+  private readonly detailLayers: Array<{ mesh: THREE.InstancedMesh; full: number; preview: number }> = [];
+  private jitter = 1;
+  private readonly motionMaterial: THREE.ShaderMaterial;
+  private readonly motionBudget = new PreviewBudget();
+  private motionTarget?: THREE.WebGLRenderTarget;
+  private motionTimer?: ReturnType<typeof setTimeout>;
+  private moving = false;
   private sceneTarget: THREE.WebGLRenderTarget | null = null;
   private halfColorTarget: THREE.WebGLRenderTarget | null = null;
   private cocTarget: THREE.WebGLRenderTarget | null = null;
@@ -248,14 +265,26 @@ export class SimulatorRenderer {
     this.renderer.domElement.setAttribute('role', 'img');
     this.renderer.domElement.addEventListener('webglcontextlost', this.contextLost);
     this.renderer.domElement.addEventListener('webglcontextrestored', this.contextRestored);
-    host.appendChild(this.renderer.domElement);
-
-    this.world = definition.create({ renderer: this.renderer, portraitActor, robin, print:!!outputSize });
+    try {
+      this.world = definition.create({ renderer: this.renderer, portraitActor, robin, print: !!outputSize });
+    } catch (error) {
+      this.renderer.domElement.removeEventListener('webglcontextlost', this.contextLost);
+      this.renderer.domElement.removeEventListener('webglcontextrestored', this.contextRestored);
+      this.renderer.dispose();
+      this.renderer.forceContextLoss();
+      throw error;
+    }
     if (outputSize) {
       const shadow = this.world.sunlight.sun.shadow;
       const edge = Math.min(4096,this.renderer.capabilities.maxTextureSize);
       shadow.mapSize.set(edge,edge);
     }
+    if (!outputSize) this.world.scene.traverse(mesh => {
+      // Only uniformly scattered detail layers can be thinned by prefix.
+      if (mesh instanceof THREE.InstancedMesh && mesh.userData.previewDensity) {
+        this.detailLayers.push({ mesh, full: mesh.count, preview: Math.ceil(mesh.count * mesh.userData.previewDensity) });
+      }
+    });
     this.rig = new ShootingRig(this.world);
     if (portraitActor) this.describePortrait(portraitActor);
     this.world.setQuality?.(this.quality);
@@ -338,7 +367,10 @@ export class SimulatorRenderer {
       sampleCount: { value: 44 },
       diskSamples: { value: DOF_DISK_SAMPLES.balanced }, blades: { value: 9 }, annular: { value: 0 },
     });
+    this.glowMaterial = postMaterial({ vertexShader: compositeShader.vertexShader, fragmentShader: glowShader },
+      { tColor: { value: null } });
     this.compositeMaterial = postMaterial(compositeShader, {
+      tGlow: { value: null }, opticalEffects: { value: false },
       foregroundSoftness: { value: 0.75 },
       tColor: { value: null },
       tBlur: { value: null },
@@ -373,8 +405,7 @@ export class SimulatorRenderer {
         ${sensorNoiseShader}
         void main() {
           gl_FragColor = vec4(applySensorNoise(litColor(vUv), vUv*sensorRect.xy+sensorRect.zw), 1.0);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
+          ${filmOutput}
         }
       `,
     }, { tColor: { value: null } }, true);
@@ -401,11 +432,22 @@ export class SimulatorRenderer {
         pupilShift:{value:new THREE.Vector2()},filterDensity:{value:6},
       });
     }
+    this.motionMaterial = postMaterial(movingViewShader, {
+      historyValid: { value: false }, previousColor: { value: null }, previousDepth: { value: null },
+      reprojection: { value: new THREE.Matrix4() },
+      ...this.compositeMaterial.uniforms, tColor: { value: null }, tDepth: { value: null },
+      resolution: { value: new THREE.Vector2() },
+    }, true);
     this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.compositeMaterial);
     this.quad.frustumCulled = false;
     this.quadScene.add(this.quad);
+    if (!outputSize) {
+      const warm = new THREE.Mesh(this.quad.geometry, this.motionMaterial);
+      void this.renderer.compileAsync(warm, this.quadCamera, this.quadScene);
+    }
 
     this.observer = new ResizeObserver(this.resize);
+    host.appendChild(this.renderer.domElement);
     if (!outputSize) this.observer.observe(host);
     this.resize();
   }
@@ -541,13 +583,26 @@ export class SimulatorRenderer {
       this.resize();
     }
     this.updateUniforms(view);
-    if (view.renderMode === 'pathtraced' && !this.traceRequested) this.traceFailed = false;
-    this.traceRequested = view.renderMode === 'pathtraced';
+    const compute = view.renderMode === 'webgpu';
+    if (compute !== this.computeRequested) {
+      this.cancelTraceBuild();
+      this.pathPreview?.dispose();
+      this.pathPreview = null;
+      this.computeRequested = compute;
+      this.computeFailed = this.traceFailed = false;
+      this.traceDirty = true;
+      delete this.host.dataset.traceBackend;
+    }
+    if (!this.traceRequested) this.traceFailed = false;
+    this.traceRequested = compute || view.renderMode === 'pathtraced';
     this.traceSupported = !isFisheye && lensPreset.kind !== 'mirror' && Math.abs(parameters.tiltDeg) < 0.001;
     const traceSignature = JSON.stringify([this.camera.matrixWorld.elements, this.camera.projectionMatrix.elements,
       // Exposure is applied only in the output pass; it must not reset radiance accumulation.
       this.lens, this.camera.userData.pupil, this.dofEnabled, this.quality]);
     if (traceSignature !== this.traceSignature) {
+      if (!this.outputSize && this.traceSignature && performance.now() - this.lastTraceUpdate < 150) {
+        this.noteMotion();
+      }
       this.traceSignature = traceSignature;
       this.traceDirty = true;
       this.lastTraceUpdate = performance.now();
@@ -658,6 +713,8 @@ export class SimulatorRenderer {
 
   private photoFrame() {
     if (this.stacking) throw new Error('正在合成，请在合成完成后拍照');
+    clearTimeout(this.motionTimer);
+    this.moving = false;
     if (this.stackFrame && this.stackView) {
       const canvas = this.stackFrame;
       return { canvas, method: this.stackName };
@@ -665,7 +722,9 @@ export class SimulatorRenderer {
     if (this.lost || this.disposed || !this.sceneTarget) throw new Error('取景器尚未就绪');
     // WebGL discards the back buffer after presentation. Recompose the last
     // complete sample before encoding, leaving viewfinder overlays in the DOM.
-    if (!this.outputDirty && this.host.dataset.renderMode === 'pathtraced' && this.pathPreview) {
+    if (!this.outputDirty && !this.frame && this.host.dataset.renderMode === 'realtime') {
+      this.present(this.compositeMaterial);
+    } else if (!this.outputDirty && this.host.dataset.renderMode === 'pathtraced' && this.pathPreview) {
       this.present(this.traceCompositeMaterial);
     } else {
       this.outputDirty = true;
@@ -673,8 +732,9 @@ export class SimulatorRenderer {
     }
     const canvas = this.renderer.domElement;
     const samples = Number(this.host.dataset.pathSamples);
+    const method = this.host.dataset.traceBackend === 'webgpu' ? 'WebGPU 光追 · ' : this.pathPreview?.adaptive ? '自适应光追 · 最多 ' : '光追 · ';
     return { canvas,
-      method: samples ? '光追 · ' + samples + ' 次' : '实时' };
+      method: samples ? method + samples + ' 次' : '实时' };
   }
 
   // A detached renderer owns this camera. Each sample starts with update()
@@ -1017,6 +1077,15 @@ export class SimulatorRenderer {
   }
 
   private disposeTargets() {
+    clearTimeout(this.motionTimer);
+    this.moving = false;
+    this.historyValid = false;
+    this.glowTarget?.dispose();
+    this.glowTarget = undefined;
+    this.previousTarget?.dispose();
+    this.previousTarget = undefined;
+    this.motionTarget?.dispose();
+    this.motionTarget = undefined;
     this.displayFrame?.dispose();
     this.displayFrame = null;
     this.sunlightTarget?.dispose();
@@ -1142,6 +1211,10 @@ export class SimulatorRenderer {
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       if (this.disposed || this.lost || !this.sceneTarget) return;
+      if (this.moving && !this.paused) {
+        this.renderMovingView();
+        return;
+      }
       this.renderFrame();
       if (this.stackView && !this.paused) {
         const view = this.stackView, version = this.stackVersion;
@@ -1179,7 +1252,70 @@ export class SimulatorRenderer {
     this.renderer.render(this.quadScene, this.quadCamera);
   }
 
+  noteMotion() {
+    if (this.paused || this.disposed || this.lost || this.outputSize) return;
+    this.moving = true;
+    clearTimeout(this.motionTimer);
+    this.motionTimer = setTimeout(() => {
+      this.moving = false;
+      this.invalidate();
+    }, 165);
+  }
+
+  private renderMovingView() {
+    const scale = this.motionBudget.scale(performance.now(), this.bufferWidth * this.bufferHeight);
+    const width = Math.max(1, Math.round(this.bufferWidth * scale));
+    const height = Math.max(1, Math.round(this.bufferHeight * scale));
+    const last = this.motionTarget;
+    const target = this.previousTarget ?? new THREE.WebGLRenderTarget(width, height, {
+      type: THREE.HalfFloatType, depthTexture: new THREE.DepthTexture(width, height),
+      generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+    });
+    this.previousTarget = last;
+    this.motionTarget = target;
+    target.setSize(width, height);
+    const u = this.motionMaterial.uniforms;
+    const camera = this.camera, matrix = camera.projectionMatrix;
+    const x = matrix.elements[8], y = matrix.elements[9];
+    const jitter = this.lens.fisheye ? 0 : (this.jitter *= -1) * .42;
+    try {
+      matrix.elements[8] += jitter / width;
+      matrix.elements[9] -= jitter / height;
+      camera.projectionMatrixInverse.copy(matrix).invert();
+      camera.userData.moving = true;
+      for (const layer of this.detailLayers) layer.mesh.count = layer.preview;
+      this.renderer.setRenderTarget(target);
+      this.renderer.render(this.world.scene, camera);
+      this.renderSunlight(target);
+      u.historyValid.value = !!last && this.historyValid && !this.lens.fisheye;
+      u.previousColor.value = last?.texture ?? target.texture;
+      u.previousDepth.value = last?.depthTexture ?? target.depthTexture;
+      u.reprojection.value.copy(this.previousView).multiply(camera.matrixWorld).multiply(camera.projectionMatrixInverse);
+      this.previousView.multiplyMatrices(matrix, camera.matrixWorldInverse);
+      this.historyValid = true;
+    } finally {
+      for (const layer of this.detailLayers) layer.mesh.count = layer.full;
+      delete camera.userData.moving;
+      matrix.elements[8] = x;
+      matrix.elements[9] = y;
+      camera.projectionMatrixInverse.copy(matrix).invert();
+    }
+    u.tColor.value = target.texture;
+    u.tDepth.value = target.depthTexture;
+    u.resolution.value.set(width, height);
+    this.quad.material = this.motionMaterial;
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.quadScene, this.quadCamera);
+    this.host.dataset.renderMode = 'realtime';
+    this.host.dataset.pathSamples = '0';
+    this.host.dataset.pathDenoised = 'false';
+    this.host.dataset.previewWidth = String(width);
+    this.outputDirty = true;
+  }
+
   private renderFrame(intermediate = false) {
+    this.historyValid = false;
+    delete this.host.dataset.previewWidth;
     const sceneTarget = this.sceneTarget;
     if (!sceneTarget) return;
     if (!this.paused && this.traceRequested && this.traceSupported && this.pathPreview && performance.now() - this.lastTraceUpdate > 250) {
@@ -1196,7 +1332,8 @@ export class SimulatorRenderer {
           this.traceDirty = false;
         }
         this.renderer.setRenderTarget(null);
-        const { samples, texture, changed } = this.pathPreview.render(sceneTarget.depthTexture!, sceneTarget.texture, this.finalSample);
+        const limit = this.finalSample || (this.quality === 'fine' ? 512 : this.quality === 'balanced' ? 256 : 128);
+        const { samples, texture, changed } = this.pathPreview.render(sceneTarget.depthTexture!, sceneTarget.texture, this.finalSample, limit);
         // Tiles accumulate offscreen. Only a new complete sample or a display
         // change needs composition, FXAA and a CPU histogram readback.
         const publish = changed !== false || this.outputDirty || this.host.dataset.renderMode !== 'pathtraced';
@@ -1207,16 +1344,25 @@ export class SimulatorRenderer {
         this.host.dataset.renderMode = 'pathtraced';
         this.host.dataset.pathSamples = String(samples);
         this.host.dataset.pathDenoised = String(!!texture);
-        const limit = this.finalSample || (this.quality === 'fine' ? 512 : this.quality === 'balanced' ? 256 : 128);
-        if (!this.outputSize) this.reportTrace(samples === 0 ? '光追准备中…' : `光追 · ${samples} / ${limit} 次采样 · 已降噪${samples < limit ? ' · 静止后逐步清晰' : ''}`);
+        if (!this.outputSize) {
+          const mode = this.computeRequested ? (this.computeFailed ? '已回退 WebGL ·' : 'WebGPU 光追 ·')
+            : this.pathPreview.adaptive ? '自适应光追 · 最多' : '光追 ·';
+          this.reportTrace(samples === 0 ? '光追准备中…' :
+            `${mode} ${samples} / ${limit} 次采样 · 已降噪${samples < limit ? ' · 静止后逐步清晰' : ''}`);
+        }
         this.onStatus('ready');
         if (samples < limit) this.invalidate();
         if (publish) this.frameObserver?.(this.renderer.domElement);
         return;
       } catch (error) {
         this.pathPreview.dispose(); this.pathPreview = null;
-        this.traceFailed = true;
-        this.reportTrace(`光追暂不可用，已使用实时预览：${error instanceof Error ? error.message : '设备不支持'}`);
+        if (this.computeRequested && !this.computeFailed) {
+          this.computeFailed = true;
+          void this.preparePathTracing();
+        } else {
+          this.traceFailed = true;
+          this.reportTrace(`光追暂不可用，已使用实时预览：${error instanceof Error ? error.message : '设备不支持'}`);
+        }
       }
     }
     this.host.dataset.renderMode = 'realtime';
@@ -1291,6 +1437,24 @@ export class SimulatorRenderer {
       this.renderer.render(this.quadScene, this.quadCamera);
     }
 
+    const effects = this.quality === 'fine' || this.quality === 'balanced';
+    const uniforms = this.compositeMaterial.uniforms;
+    uniforms.opticalEffects.value = effects;
+    if (effects) {
+      // Tile origins are multiples of 32. Pad to whole mip blocks to keep
+      // downsampling aligned on both sides of a print seam.
+      const width = Math.ceil(this.bufferWidth/32)*8;
+      const height = Math.ceil(this.bufferHeight/32)*8;
+      const glow = this.glowTarget ??= new THREE.WebGLRenderTarget(width, height, {
+        depthBuffer: false, type: THREE.HalfFloatType, generateMipmaps: true,
+        minFilter: THREE.LinearMipmapLinearFilter,
+      });
+      this.glowMaterial.uniforms.tColor.value = sceneTarget.texture;
+      this.quad.material = this.glowMaterial;
+      this.renderer.setRenderTarget(glow);
+      this.renderer.render(this.quadScene, this.quadCamera);
+      uniforms.tGlow.value = glow.texture;
+    }
     this.present(this.compositeMaterial);
     if (intermediate) return;
     this.onStatus('ready');
@@ -1367,18 +1531,35 @@ export class SimulatorRenderer {
     const build = new AbortController();
     this.traceBuild = build;
     const { signal } = build;
-    this.reportTrace('准备光追场景…');
-    let preview: PathTracingPreview | undefined;
+    delete this.host.dataset.traceBackend;
+    this.reportTrace(this.computeRequested && !this.computeFailed ? '准备 WebGPU 光追…' : '准备光追场景…');
+    let preview: PathTracingPreview | ComputePreview | undefined;
+    const progress = (fraction:number) => {
+      if (!signal.aborted) this.reportTrace(`构建光追加速结构 · ${Math.round(100 * fraction)}%`);
+    };
     try {
-      const { PathTracingPreview } = await import('./pathTracing');
+      if (this.computeRequested && !this.computeFailed) {
+        try {
+          const { ComputePreview } = await import('./computePreview');
+          signal.throwIfAborted();
+          preview = await ComputePreview.create(this.renderer,this.world,signal,progress);
+        } catch (error) {
+          if (signal.aborted) return;
+          this.computeFailed = true;
+          this.reportTrace('WebGPU 不可用，正在切换 WebGL 光追…');
+          console.warn('WebGPU preview unavailable', error);
+        }
+      }
+      if (!preview) {
+        const { PathTracingPreview } = await import('./pathTracing');
+        if (signal.aborted) return;
+        await new Promise(resolve => setTimeout(resolve, 30));
+        if (signal.aborted) return;
+        preview = new PathTracingPreview(this.renderer, this.world, this.camera, signal, progress);
+        await preview.ready;
+      }
       if (signal.aborted) return;
-      await new Promise(resolve => setTimeout(resolve, 30));
-      if (signal.aborted) return;
-      preview = new PathTracingPreview(this.renderer, this.world, this.camera, signal, fraction => {
-        if (!signal.aborted) this.reportTrace(`构建光追加速结构 · ${Math.round(100 * fraction)}%`);
-      });
-      await preview.ready;
-      if (signal.aborted) return;
+      this.host.dataset.traceBackend = this.computeRequested && !this.computeFailed ? 'webgpu' : 'webgl';
       this.pathPreview = preview;
       preview = undefined;
       this.traceDirty = true;
@@ -1395,14 +1576,14 @@ export class SimulatorRenderer {
     }
   }
 
-  private renderSunlight() {
+  private renderSunlight(motion?: THREE.WebGLRenderTarget) {
     const volume = this.world.sunlight;
     const material = this.sunlightMaterial;
     const shadow = volume?.sun.shadow;
     const enabled = !!(material && shadow?.map && this.sunlightTarget);
     if (enabled && material && volume && shadow) {
       const u = material.uniforms;
-      u.tDepth.value = this.sceneTarget!.depthTexture;
+      u.tDepth.value = (motion ?? this.sceneTarget!).depthTexture;
       u.tShadow.value = shadow.map!.texture;
       u.inverseProjection.value.copy(this.camera.projectionMatrixInverse);
       u.cameraWorld.value.copy(this.camera.matrixWorld);
@@ -1412,7 +1593,7 @@ export class SimulatorRenderer {
       u.shadowTexel.value.set(1 / shadow.mapSize.x, 1 / shadow.mapSize.y);
       u.nearPlane.value = this.camera.near;
       u.farPlane.value = this.camera.far;
-      u.steps.value = RENDER_QUALITY[this.quality].volumeSteps;
+      u.steps.value = motion ? 12 : RENDER_QUALITY[this.quality].volumeSteps;
       const beam = volume.beam;
       u.beamEnabled.value = !!beam?.shadow.map;
       u.tBeamShadow.value = beam?.shadow.map?.texture ?? shadow.map!.texture;
@@ -1484,6 +1665,7 @@ export class SimulatorRenderer {
   }
 
   replacePortrait(actor: THREE.Group) {
+    this.historyValid = false;
     this.cancelTraceBuild();
     this.renderer.shadowMap.needsUpdate = true;
     const previous = this.world.scene.getObjectByName('outdoor-portrait-model');
@@ -1635,6 +1817,8 @@ export class SimulatorRenderer {
     this.behindMaterial.dispose();
     this.resolveMaterial.dispose();
     this.nearRadiusMaterial.dispose(); this.prefilterMaterial.dispose(); this.foregroundMaterial.dispose();
+    this.glowMaterial.dispose();
+    this.motionMaterial.dispose();
     this.compositeMaterial.dispose();
     this.edgeFilter.dispose();
     this.traceCompositeMaterial.dispose();

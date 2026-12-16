@@ -1,3 +1,4 @@
+import { refineSurface } from './refineSurface';
 import * as T from 'three';
 import barbRelief from './assets/robin/feather-normal.png?url';
 import normal from './assets/robin/normal.png?url';
@@ -72,6 +73,9 @@ export async function perchedRobin(url: string, focus: T.Vector3Like) {
     p.addScaledVector(axis,-amount*Math.max(0,depth-radius*.5));
     position.setXYZ(i,p.x,p.y,p.z);
   }
+  // Keep the alpha-cut feather cards planar. Only round the solid anatomy.
+  const cards = new Set(parts.flatMap((part,i) => part.feathers ? [i] : []));
+  refineSurface(geo, 9000, .000009, cards);
   const center = nearEye.applyQuaternion(bird.quaternion);
   center.z += (eye.max.x - eye.min.x) / 2;
   // Match the eye-to-toe distance to the height of the existing perch.

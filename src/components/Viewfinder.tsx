@@ -17,6 +17,12 @@ import { requestedFocusForPoint, useSimulator } from '../state/simulator';
 import { Icon } from './Icon';
 import { Joysticks } from './Joysticks';
 
+const previewFailures = {
+  module: ['三维预览组件加载失败', '请检查网络或本地预览服务，恢复后重新加载页面。'],
+  context: ['无法创建 WebGL 2 图形上下文', '请检查浏览器的图形加速设置，或关闭其他占用显卡的页面后重试。'],
+  scene: ['三维场景初始化失败', '请重试或切换场景。详细错误已记录在浏览器控制台。'],
+} as const;
+
 interface DragState {
   id: number;
   startX: number;
@@ -51,6 +57,8 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
   latest.current = { parameters, sensor, lens, view };
   const [traceStatus, setTraceStatus] = useState('');
   const [status, setStatus] = useState<RendererStatus>('loading');
+  const [failure, setFailure] = useState<keyof typeof previewFailures>('scene');
+  const [attempt, setAttempt] = useState(0);
   const [focusPoint, setFocusPoint] = useState<{ x: number; y: number } | null>(null);
   const [idle, setIdle] = useState(false);
   const [immersive, setImmersive] = useState(false);
@@ -85,7 +93,7 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
       engine.current = null;
       subject.current = null;
     };
-  }, [sceneId]);
+  }, [sceneId, attempt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -155,19 +163,30 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
           );
         } catch (error) {
           console.error('Unable to start the 3D preview', error);
+          if (engine.current) {
+            engine.current.dispose();
+            engine.current = null;
+            subject.current = null;
+          } else {
+            if (actor) disposeScene(actor);
+            if (robin) disposeScene(robin);
+          }
+          setFailure(error instanceof Error && error.message.startsWith('Error creating WebGL context')
+            ? 'context' : 'scene');
           setStatus('unavailable');
         }
       })
       .catch((error: unknown) => {
         if (!cancelled) {
-          console.error(error);
+          console.error('Unable to load the 3D preview module', error);
+          setFailure('module');
           setStatus('unavailable');
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [sceneId, character, stance, onShoulder]);
+  }, [sceneId, character, stance, onShoulder, attempt]);
 
   useEffect(() => {
     engine.current?.update(parameters, sensor, lens, view);
@@ -258,7 +277,7 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
       <div className="viewer-toolbar">
         <div className="live-label">
           <span className={status === 'ready' ? 'status-dot' : 'status-dot muted'} />
-          <span>{view.renderMode === 'pathtraced' ? '光追取景' : view.renderMode === 'multiframe' ? '多帧取景' : '实时取景'}</span>
+          <span>{view.renderMode === 'webgpu' ? 'WebGPU 取景' : view.renderMode === 'pathtraced' ? '光追取景' : view.renderMode === 'multiframe' ? '多帧取景' : '实时取景'}</span>
           <span className="toolbar-divider" />
           <span className="toolbar-caption">
             {sensor.shortName} · {(sensor.widthMm / sensor.heightMm).toFixed(2)}:1
@@ -353,6 +372,7 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
               )
                 state.moved = true;
               if (!state.moved) return;
+              engine.current?.noteMotion();
               controls.nudge(-dx * 0.14, -dy * 0.12);
               state.lastX = event.clientX;
               state.lastY = event.clientY;
@@ -375,15 +395,22 @@ export function Viewfinder({ sceneId, character, stance, onShoulder, portraitCon
                   ? '正在布置场景…'
                   : status === 'lost'
                     ? '图形连接暂时中断'
-                    : '当前环境无法开启三维预览'}
+                    : previewFailures[failure][0]}
               </strong>
               <p>
                 {status === 'loading'
                   ? '准备场景、材质与光线'
                   : status === 'lost'
                     ? '等待浏览器恢复 WebGL，光学计算仍可使用。'
-                    : '请使用支持 WebGL 2 的浏览器。下方光学计算与参数调整仍然可用。'}
+                    : previewFailures[failure][1] + '光学计算与参数调整仍然可用。'}
               </p>
+              {status === 'unavailable' && (
+                <button type="button" onClick={() => {
+                  // A failed dynamic import can remain cached for the life of the document.
+                  if (failure === 'module') window.location.reload();
+                  else setAttempt(value => value + 1);
+                }}>{failure === 'module' ? '重新加载页面' : '重试三维预览'}</button>
+              )}
             </div>
           )}
           {(subjectStatus || portraitNotice) && status === 'ready' && (

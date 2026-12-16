@@ -20,7 +20,7 @@ export function createModeling(parent: THREE.Object3D) {
     return object;
   };
   const tube = (material: THREE.Material, points: Point[], radius: number, segments = 32) =>
-    mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p))), segments, radius, 6, false), material);
+    mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p))), segments, radius, radius > .025 ? 24 : radius > .004 ? 12 : 8, false), material);
   const box = (material: THREE.Material, position: Point, size: Point, bevel = 0.01) =>
     mesh(new RoundedBoxGeometry(...size, bevel < .001 ? 1 : 3, bevel), material, position);
   return { mesh, ellipsoid, tube, box };
@@ -28,7 +28,7 @@ export function createModeling(parent: THREE.Object3D) {
 
 /** Subdivide the meridian by chord error in metres. Check the quarters too:
  * the midpoint alone can sit on the chord at a change of curvature. */
-export function ceramicGeometry(profile: Array<[number, number]>, segments = 96, tolerance = .0002) {
+export function ceramicGeometry(profile: Array<[number, number]>, segments = 128, tolerance = .00012) {
   const curve = new THREE.CatmullRomCurve3(profile.map(([r, y]) => new THREE.Vector3(r, y, 0)));
   const points = [curve.getPoint(0)], times = [0], lengths = [0];
   const chord = new THREE.Line3(), sample = new THREE.Vector3(), nearest = new THREE.Vector3();
@@ -111,17 +111,17 @@ export function disposeScene(scene: THREE.Object3D) {
 }
 
 /** A cupped leaf with a centre ridge, tapered tip and real silhouette. */
-export function leafGeometry(): THREE.BufferGeometry {
+export function leafGeometry(rows = 6): THREE.BufferGeometry {
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
-  const rows = 6;
   for (let i = 0; i <= rows; i++) {
     const t = .5 - .5 * Math.cos(Math.PI * i / rows);
     const width = Math.sin(Math.PI * t) ** .75 * (.34 - .12 * t);
     for (let j = 0; j < 3; j++) {
       if ((i === 0 || i === rows) && j !== 1) continue;
-      const x = (j - 1) * width;
+      const tooth = rows > 8 ? .045 * (i % 2 ? 1 : -1) : 0;
+      const x = (j - 1) * width * (1 + tooth);
       positions.push(x + .04 * t * t, t, .12 * t * t + .32 * x * (t - .5)
         + (j === 1 ? .045 * Math.sin(Math.PI * t) : 0));
       uvs.push(j / 2, t);

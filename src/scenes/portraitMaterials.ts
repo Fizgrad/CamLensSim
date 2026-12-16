@@ -127,6 +127,10 @@ export function portraitMaterials() {
       sheenColor: 0xe2d9db, sheenRoughness: 0.82,
       opacity, transparent: opacity < 0.99, alphaTest: kind === 'hair' ? 0.4 : 0.12,
     });
+    // Preserve painted seams and iris detail in oblique portrait poses.
+    if (map && (kind === 'cloth' || kind === 'eye' || kind === 'skin')) {
+      map.anisotropy = Math.max(map.anisotropy, 4);
+    }
     if (kind === 'hair' && map) {
       // WebGLTextures clamps the requested filtering to the hardware limit.
       map.anisotropy = 8;

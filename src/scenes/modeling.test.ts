@@ -26,7 +26,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { makeActor, setActorPose } from './portraitActors';
 import { perchedRobin } from './perchedRobin';
 import { characters, stances } from './portraitOptions';
-import { terrainHeight } from './outdoor';
+import { terrainHeight, waterlineRadius } from './outdoor';
 import { disposeScene } from './modeling';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { SCENE_REFERENCES } from './references';
@@ -407,4 +407,33 @@ describe('photographic scene construction', () => {
     disposeScene(scene);
     disposals.forEach((spy) => expect(spy).toHaveBeenCalledOnce());
   });
+});
+
+
+it('tracks the lake elevation along steep and shallow banks', () => {
+  for (let i=0;i<128;i++) {
+    const a = i*Math.PI/64, r = waterlineRadius(a);
+    const y = terrainHeight(3+34*r*Math.cos(a),-46+38*r*Math.sin(a));
+    expect(Math.abs(y+.8)).toBeLessThan(.01);
+  }
+});
+
+it('keeps every wildflower attached to its tilted stem above the soil', () => {
+  const world = SCENES.find(s=>s.id==='outdoor')!.create({renderer:{} as THREE.WebGLRenderer});
+  try {
+    const flowers=world.scene.getObjectByName('meadow-flowers') as THREE.InstancedMesh;
+    const stems=world.scene.getObjectByName('meadow-stems') as THREE.InstancedMesh;
+    expect(flowers.count).toBe(stems.count);
+    expect(flowers.count).toBeGreaterThan(500);
+    const matrix = new THREE.Matrix4(), head = new THREE.Vector3(), point = new THREE.Vector3();
+    for (let i=0;i<stems.count;i++) {
+      flowers.getMatrixAt(i,matrix);
+      head.setFromMatrixPosition(matrix);
+      stems.getMatrixAt(i,matrix);
+      point.set(0,.5,0).applyMatrix4(matrix);
+      expect(point.distanceTo(head)).toBeLessThan(.003);
+      point.set(0,-.5,0).applyMatrix4(matrix);
+      expect(point.y).toBeLessThan(terrainHeight(point.x,point.z));
+    }
+  } finally { world.dispose(); }
 });

@@ -52,16 +52,26 @@ export function visibility({ xyz, normals, triangles }: Buffers) {
     }
   }
   const sum = new Float32Array(count), adjacent = new Uint32Array(count);
-  for (let k = 0; k < triangles.length; k += 3) {
-    const total = occluded[triangles[k]] + occluded[triangles[k+1]] + occluded[triangles[k+2]];
-    for (let j = 0; j < 3; j++) {
-      const i = triangles[k+j];
-      sum[i] += total;
-      adjacent[i] += 3;
+  // Diffuse only visibility along connected triangles. This softens the
+  // projection grid on cheeks without filtering painted details or crossing
+  // from a fringe to the skin underneath it.
+  const passes = 4;
+  let source = occluded, target = sum;
+  for (let pass = 0; pass < passes; pass++) {
+    target.fill(0);
+    for (let k = 0; k < triangles.length; k += 3) {
+      const total = source[triangles[k]] + source[triangles[k+1]] + source[triangles[k+2]];
+      for (let j = 0; j < 3; j++) {
+        const i = triangles[k+j];
+        target[i] += total;
+        if (!pass) adjacent[i] += 3;
+      }
     }
+    for (let i = 0; i < count; i++) target[i] /= adjacent[i] || 1;
+    [source, target] = [target, source];
   }
   for (let i = 0; i < count; i++) {
-    sum[i] = 1 - Math.min(0.44, 1.9 * sum[i] / (samples * (adjacent[i] || 1)));
+    source[i] = 1 - Math.min(.42, 1.72 * source[i] / samples);
   }
-  return sum;
+  return source;
 }

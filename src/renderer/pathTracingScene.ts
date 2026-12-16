@@ -13,7 +13,10 @@ function normalizeVertexColors(geometry: THREE.BufferGeometry) {
   if (!source || source.itemSize === 4) return;
   const rgba = new Float32Array(source.count * 4);
   for (let i = 0; i < source.count; i++) {
-    rgba.set([source.getX(i), source.getY(i), source.getZ(i), 1], i * 4);
+    rgba[i*4] = source.getX(i);
+    rgba[i*4+1] = source.getY(i);
+    rgba[i*4+2] = source.getZ(i);
+    rgba[i*4+3] = 1;
   }
   geometry.setAttribute('color', new THREE.BufferAttribute(rgba, 4));
 }
@@ -23,45 +26,98 @@ export function bakeInstances(mesh: THREE.InstancedMesh) {
   const source = mesh.geometry;
   const count = source.attributes.position.count, vertices = count * mesh.count;
   const positions = new Float32Array(vertices * 3), normals = new Float32Array(vertices * 3);
-  const uv = new Float32Array(vertices * 2), colors = new Float32Array(vertices * 3);
+  const uv = new Float32Array(vertices * 2), colors = new Float32Array(vertices * 4);
   const stride = source.index?.count ?? count;
-  const indices = new Uint32Array(stride * mesh.count);
+  const indices = vertices <= 65535 ? new Uint16Array(stride * mesh.count) : new Uint32Array(stride * mesh.count);
   const matrix = new THREE.Matrix4(), normalMatrix = new THREE.Matrix3();
   const point = new THREE.Vector3(), normal = new THREE.Vector3();
-  const tint = new THREE.Color(), color = new THREE.Color(), sourceColor = new THREE.Color();
+  const { position, normal: n, uv: tex, color } = source.attributes;
+  const tint = new THREE.Color();
+  // Decode static attributes once, including normalized integer colours.
+  // Reuse the first output block for all remaining copies.
+  for (let j = 0; j < count && mesh.count; j++) {
+    if (tex) {
+      uv[2*j] = tex.getX(j);
+      uv[2*j+1] = tex.getY(j);
+    }
+    if (color) tint.fromBufferAttribute(color,j);
+    tint.toArray(colors,4*j);
+    colors[4*j+3] = color?.itemSize === 4 ? color.getW(j) : 1;
+  }
+  const baseUV = uv.subarray(0,2*count);
+  const baseColor = mesh.instanceColor ? colors.slice(0,4*count) : colors.subarray(0,4*count);
+  const topology = source.index?.array;
   for (let i = 0; i < mesh.count; i++) {
-    mesh.getMatrixAt(i, matrix); normalMatrix.getNormalMatrix(matrix);
-    tint.setRGB(1, 1, 1); if (mesh.instanceColor) mesh.getColorAt(i, tint);
+    mesh.getMatrixAt(i, matrix);
+    if (n) normalMatrix.getNormalMatrix(matrix);
+    const start = i*count;
+    if (i && tex) uv.set(baseUV,2*start);
+    if (i && !mesh.instanceColor) colors.set(baseColor,4*start);
+    if (mesh.instanceColor) mesh.getColorAt(i,tint);
     for (let j = 0; j < count; j++) {
-      const v = i * count + j;
-      point.fromBufferAttribute(source.attributes.position, j).applyMatrix4(matrix).toArray(positions, v * 3);
-      if (source.attributes.normal) normal.fromBufferAttribute(source.attributes.normal, j).applyNormalMatrix(normalMatrix).toArray(normals, v * 3);
-      if (source.attributes.uv) {
-        uv[v * 2] = source.attributes.uv.getX(j); uv[v * 2 + 1] = source.attributes.uv.getY(j);
+      const v = start + j;
+      point.fromBufferAttribute(position,j).applyMatrix4(matrix).toArray(positions,3*v);
+      if (n) normal.fromBufferAttribute(n,j).applyNormalMatrix(normalMatrix).toArray(normals,3*v);
+      if (mesh.instanceColor) {
+        colors[4*v] = baseColor[4*j]*tint.r;
+        colors[4*v+1] = baseColor[4*j+1]*tint.g;
+        colors[4*v+2] = baseColor[4*j+2]*tint.b;
+        colors[4*v+3] = baseColor[4*j+3];
       }
-      color.copy(tint);
-      if (source.attributes.color) color.multiply(sourceColor.fromBufferAttribute(source.attributes.color, j));
-      color.toArray(colors, v * 3);
     }
     const mirrored = matrix.determinant() < 0;
-    for (let j = 0; j < stride; j += 3) {
-      for (let k = 0; k < 3; k++) {
-        const sourceIndex = j + (mirrored && k > 0 ? 3 - k : k);
-        indices[i * stride + j + k] = i * count + (source.index?.getX(sourceIndex) ?? sourceIndex);
-      }
+    const second = mirrored ? 2 : 1, third = 3-second;
+    for (let j = 0, dest=i*stride; j < stride; j+=3, dest+=3) {
+      indices[dest] = start + (topology?.[j] ?? j);
+      indices[dest+1] = start + (topology?.[j+second] ?? j+second);
+      indices[dest+2] = start + (topology?.[j+third] ?? j+third);
     }
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   if (!source.attributes.normal) geometry.computeVertexNormals();
   for (let i = 0; i < mesh.count; i++) for (const group of source.groups) {
     geometry.addGroup(i * stride + group.start, group.count, group.materialIndex);
   }
   return geometry;
+}
+
+// The tracer stores one material per vertex. Duplicate vertices only across
+// material boundaries. Keep UV seams and hard edges distinct by source index.
+function splitTraceGroups(geometry: THREE.BufferGeometry, add: (part: THREE.BufferGeometry, slot: number) => void) {
+  const remap = new Int32Array(geometry.attributes.position.count).fill(-1);
+  const used = new Uint32Array(remap.length);
+  for (const { start, count, materialIndex = 0 } of geometry.groups) {
+    if (!count) continue;
+    const part = new THREE.BufferGeometry();
+    const indices = new Uint32Array(count);
+    let vertices = 0;
+    for (let j = 0; j < count; j++) {
+      const source = geometry.index?.getX(start + j) ?? start + j;
+      if (remap[source] === -1) {
+        used[vertices] = source;
+        remap[source] = vertices++;
+      }
+      indices[j] = remap[source];
+    }
+    part.setIndex(new THREE.BufferAttribute(indices, 1));
+    for (const key of ['position', 'normal', 'uv', 'color', 'tangent']) {
+      const attr = geometry.getAttribute(key);
+      if (!attr) continue;
+      const size = attr.itemSize;
+      const data = new Float32Array(vertices * size);
+      for (let j = 0; j < vertices; j++) {
+        for (let c = 0; c < size; c++) data[j*size+c] = attr.getComponent(used[j], c);
+      }
+      part.setAttribute(key, new THREE.BufferAttribute(data, size));
+    }
+    for (let j = 0; j < vertices; j++) remap[used[j]] = -1;
+    add(part, materialIndex);
+  }
 }
 
 /** An independent physical scene: no mutation or disposal of the interactive scene. */
@@ -126,7 +182,9 @@ export function createPathTracingScene(world: SceneInstance) {
           ior: 1.333,
           side: THREE.DoubleSide,
           normalMap: waterNormal,
-          normalScale: new THREE.Vector2(0.04, 0.04),
+          // The height texture already amplifies its slopes by eight. Keep
+          // reflected rays within the small ripple angles of the lake preview.
+          normalScale: new THREE.Vector2(0.005, 0.005),
           attenuationColor: new THREE.Color('#1a525a'),
           attenuationDistance: 1.8,
         });
@@ -165,20 +223,12 @@ export function createPathTracingScene(world: SceneInstance) {
     if (materials.length === 1) {
       add(geometry, materials[0]);
     } else {
-      const flat = geometry.index ? geometry.toNonIndexed() : geometry;
-      for (const { start, count, materialIndex = 0 } of geometry.groups) {
-        const part = new THREE.BufferGeometry();
-        for (const key of ['position', 'normal', 'uv', 'color', 'tangent']) {
-          const attr = flat.getAttribute(key);
-          if (!attr) continue;
-          const size = attr.itemSize;
-          part.setAttribute(key, new THREE.BufferAttribute(
-            attr.array.subarray(start * size, (start + count) * size), size, attr.normalized));
-        }
+      splitTraceGroups(geometry, (part, slot) => {
         ownedGeometry.add(part);
-        add(part, materials[materialIndex]);
-      }
-      if (flat !== geometry) flat.dispose();
+        add(part, materials[slot]);
+      });
+      ownedGeometry.delete(geometry);
+      geometry.dispose();
     }
   });
   scene.updateMatrixWorld(true);

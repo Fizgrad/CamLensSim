@@ -97,10 +97,19 @@ test('object defocus softens depth steps while preserving sharp samples and prem
     const far = draw();
     material.uniforms.foreground.value = true;
     const near = draw();
-    for (const r of [input, coc, radius, material, geometry, target, renderer]) r.dispose();
-    return { far, near };
+    // Tail behind the eye against a much more defocused woodland.
+    const tailCoc = texture(x => [x < 48 ? 12 : 80, x < 48 ? 5.6 : 20, 0, 0]);
+    material.uniforms.foreground.value = false;
+    material.uniforms.tCoc.value = tailCoc;
+    const tail = draw();
+    for (const r of [input, coc, tailCoc, radius, material, geometry, target, renderer]) r.dispose();
+    return { far, near, tail };
   });
-  const { far, near } = result;
+  const { far, near, tail } = result;
+  expect(tail[48 * 4]).toBeGreaterThan(85);
+  expect(tail[47 * 4] - tail[48 * 4]).toBeLessThan(60);
+  expect(tail[50 * 4]).toBeGreaterThan(12);
+  expect(tail[54 * 4]).toBe(0);
   expect(far[47 * 4] - far[48 * 4]).toBeLessThan(65);
   expect(far[48 * 4]).toBeGreaterThan(70);
   expect(far[56 * 4 + 1]).toBe(255);

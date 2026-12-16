@@ -7,11 +7,12 @@ import { createSurface, fbm2D } from './textures';
 /** Closed, tapered branch; the same curve drives offshoot placement. */
 export function branchGeometry(points: Point[], radius: number, tip = radius * 0.18, segments = 32) {
   const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
-  const geometry = new THREE.TubeGeometry(curve, segments, radius, 10, false);
+  const geometry = new THREE.TubeGeometry(curve, segments, radius, radius > .05 ? 24 : radius > .01 ? 14 : 8, false);
   const positions = geometry.attributes.position;
+  const center = new THREE.Vector3();
   for (let i = 0; i < positions.count; i++) {
     const t = geometry.attributes.uv.getX(i);
-    const center = curve.getPointAt(t);
+    if (i % (geometry.parameters.radialSegments + 1) === 0) curve.getPointAt(t, center);
     const ratio = THREE.MathUtils.lerp(1, tip / radius, t);
     positions.setXYZ(i, center.x + (positions.getX(i) - center.x) * ratio,
       center.y + (positions.getY(i) - center.y) * ratio, center.z + (positions.getZ(i) - center.z) * ratio);
@@ -49,7 +50,7 @@ export function mossTuft() {
 export function barkMaterial(seed = 52) {
   const surface = createSurface({ size: 512, repeat: [2, 3], normalStrength: 2.8,
     height: (u, v) => fbm2D(u, v, 32, 4, seed) * 0.65
-      + fbm2D(u, v, 90, 12, seed + 1) * 0.16 + Math.sin(u * 115 + Math.sin(v * 18)) * 0.12,
+      + fbm2D(u, v, 90, 12, seed + 1) * 0.16 + Math.sin(2*Math.PI*u*18 + Math.sin(6*Math.PI*v)) * 0.12,
     color: (u, v, h) => {
       const patch = fbm2D(u, v, 9, 18, seed + 5);
       const lichen = THREE.MathUtils.smoothstep(patch + .14 * (h - .5), .53, .78);
@@ -60,10 +61,12 @@ export function barkMaterial(seed = 52) {
 }
 
 export function foliageMaterial() {
-  const surface = createSurface({ size: 256, normalStrength: 1.5,
+  const surface = createSurface({ size: 384, normalStrength: 2.25,
     height: (u, v) => {
       const midrib = Math.exp(-(((u - 0.5) * 85) ** 2));
-      const veins = Math.pow(Math.max(0, Math.cos((v * 14 + Math.abs(u - 0.5) * 10) * Math.PI * 2)), 14);
+      const side = Math.abs(u-.5);
+      const phase = v*10 - side*(3.6-2*side) + .16*Math.sin(19*v);
+      const veins = Math.max(0,Math.cos(phase*Math.PI*2))**18 * (1-side);
       return 0.3 + midrib * 0.35 + veins * 0.10 + fbm2D(u, v, 25, 25, 33) * 0.12;
     }, color: (u, _v, h) => {
       const edge = Math.abs(u - 0.5) * 0.15;
@@ -75,42 +78,46 @@ export function foliageMaterial() {
     side: THREE.DoubleSide, normalScale: new THREE.Vector2(0.25, 0.25) });
 }
 
-/** Five softly cupped petals, with blush concentrated around the stamens.
- * Lightweight cards keep thousands of blossoms inside the scene triangle budget. */
-export function blossomGeometry(petalCount = 5) {
-  const geometries: THREE.BufferGeometry[] = [];
-  const rows = 3, cols = 2;
-  for (let petal = 0; petal < petalCount; petal++) {
-    const positions: number[] = [], colors: number[] = [], uvs: number[] = [], indices: number[] = [];
-    const angle = petal / petalCount * Math.PI * 2;
-    const color = new THREE.Color();
-    for (let r = 0; r <= rows; r++) {
-      const t = r / rows;
-      const width = 0.42 * Math.pow(Math.sin(Math.PI * (0.14 + t * 0.86)), 0.7);
-      for (let c = 0; c <= cols; c++) {
-        const x = (c / cols * 2 - 1) * width;
-        const y = 0.08 + t * 0.92;
-        const z = 0.10 * (1 - (x / 0.45) ** 2) + 0.06 * t * t;
-        positions.push(x * Math.cos(angle) - y * Math.sin(angle), x * Math.sin(angle) + y * Math.cos(angle), z);
-        color.set('#fff8f5').lerp(new THREE.Color('#ea7a93'), Math.max(0, 1 - y) * 0.7);
-        colors.push(color.r, color.g, color.b);
-        uvs.push(c / cols, t);
-        if (r < rows && c < cols) {
-          const i = r * (cols + 1) + c;
-          if (r === rows - 1) indices.push(i, i + 1, rows * (cols + 1) + 1);
-          else indices.push(i, i + 1, i + cols + 1, i + 1, i + cols + 2, i + cols + 1);
-        }
+/** A folded petal with a shallow notch between the two rounded lobes. */
+export function petalGeometry(close = true) {
+  const positions: number[] = [], colors: number[] = [], uvs: number[] = [], indices: number[] = [];
+  const rows = close ? 4 : 3, cols = close ? 4 : 2;
+  const color = new THREE.Color(), rose = new THREE.Color('#ea7a93');
+  for (let r = 0; r <= rows; r++) {
+    const t = r / rows;
+    const width = .43 * Math.pow(Math.sin(Math.PI * (.07 + t * .81)), .75);
+    for (let c = 0; c <= cols; c++) {
+      const u = c / cols * 2 - 1;
+      const x = u * width;
+      const y = .06 + .94 * t - t ** 5 * (.11 * u * u + (u === 0 ? .085 : 0));
+      const z = .075 + .08 * t * t + .08 * u * u + .025 * u * t + .022 * Math.cos(3.14 * u) * (1-t);
+      positions.push(x,y,z);
+      color.set('#fff8f5').lerp(rose, .78 * (1-t) ** 2 + .06 * u * u);
+      colors.push(color.r,color.g,color.b);
+      uvs.push(c/cols,t);
+      if (r < rows && c < cols) {
+        const i = r * (cols+1)+c;
+        indices.push(i,i+1,i+cols+1, i+1,i+cols+2,i+cols+1);
       }
     }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-    geometry.setIndex(indices);
-    geometry.computeVertexNormals();
-    geometries.push(geometry);
   }
-  const center = new THREE.SphereGeometry(0.14, 6, 4);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+export function blossomGeometry(petalCount = 5, close = false) {
+  const geometries: THREE.BufferGeometry[] = [];
+  const petal = petalGeometry(close);
+  for (let i = 0; i < petalCount; i++) {
+    geometries.push(petal.clone().rotateX(.06 * Math.sin(i*2.4)).rotateZ(i / petalCount * Math.PI * 2));
+  }
+  petal.dispose();
+  const center = new THREE.SphereGeometry(0.14, close ? 8 : 6, 3);
   const centerColors: number[] = [];
   const color = new THREE.Color('#e5bd62');
   for (let i = 0; i < center.attributes.position.count; i++) centerColors.push(color.r, color.g, color.b);
@@ -167,11 +174,11 @@ export function cherryTree(seed: number, height: number, bark: THREE.Material) {
 export function leafSpray(points: Point[], seed: number, material: THREE.Material, count = 60, size = 0.12) {
   const rand = seededRandom(seed);
   const curve = new THREE.CatmullRomCurve3(points.map((p) => new THREE.Vector3(...p)));
-  const leaves = new THREE.InstancedMesh(leafGeometry(), material, count);
+  const leaves = new THREE.InstancedMesh(leafGeometry(count <= 80 ? 16 : 6), material, count);
   const transform = new THREE.Object3D();
   for (let i = 0; i < count; i++) {
-    transform.position.copy(curve.getPointAt(rand())).add(new THREE.Vector3((rand() - 0.5) * size, 0, (rand() - 0.5) * size));
-    transform.rotation.set(rand() * 1.4, rand() * 6.28, (i % 2 ? -1 : 1) * (0.5 + rand()));
+    curve.getPointAt((i + rand())/count, transform.position);
+    transform.rotation.set(.22 + rand() * 1.2, i*2.4+rand()*.45, (i % 2 ? -1 : 1) * (0.5 + rand()));
     transform.scale.setScalar(size * (0.65 + rand() * 0.7));
     transform.updateMatrix();
     leaves.setMatrixAt(i, transform.matrix);
@@ -190,25 +197,36 @@ export function meadow(height: (x: number, z: number) => number, seed: number, b
     positions.setXYZ(i, positions.getX(i) * (1 - t * 0.96), t, t * t * 0.22);
   }
   blade.computeVertexNormals();
-  const material = new THREE.MeshStandardMaterial({ color: '#ffffff', side: THREE.DoubleSide, roughness: 0.9 });
+  const tint = new Float32Array(positions.count*3);
+  for(let i=0;i<positions.count;i++) {
+    const t=positions.getY(i);
+    tint.set([.32+.8*t,.39+.68*t,.29+.56*t],3*i);
+  }
+  blade.setAttribute('color',new THREE.BufferAttribute(tint,3));
+  const material = new THREE.MeshStandardMaterial({ color: '#ffffff', side: THREE.DoubleSide, roughness: 0.9, vertexColors:true });
   const blades = new THREE.InstancedMesh(blade, material, count);
   const transform = new THREE.Object3D(), color = new THREE.Color();
-  let planted = 0;
+  let planted = 0, rootX = 0, rootZ = 0;
   for (let i = 0; i < count; i++) {
-    const x = THREE.MathUtils.lerp(bounds[0], bounds[1], rand());
-    const z = THREE.MathUtils.lerp(bounds[2], bounds[3], rand());
+    if (i%5 === 0) {
+      rootX=THREE.MathUtils.lerp(bounds[0],bounds[1],rand());
+      rootZ=THREE.MathUtils.lerp(bounds[2],bounds[3],rand());
+    }
+    const x=rootX+(rand()-.5)*.12, z=rootZ+(rand()-.5)*.12;
     const verge = THREE.MathUtils.smoothstep(distanceToPathEdge(x, z), -0.04, 0.32);
     if (verge === 0) continue;
-    transform.position.set(x, height(x, z), z);
-    transform.rotation.set((rand() - 0.5) * 0.15, rand() * 6.28, (rand() - 0.5) * 0.3);
+    transform.position.set(x, height(x, z)-.012, z);
+    transform.rotation.set((rand() - 0.5) * 0.15, rand() * 6.28, (rand() - 0.5) * 1.1);
     const length = (0.065 + rand() * 0.16) * (0.2 + 0.8 * verge);
     transform.scale.set(0.007 + rand() * 0.014, length, length);
     transform.updateMatrix();
     blades.setMatrixAt(planted, transform.matrix);
-    color.setHSL(0.18 + rand() * 0.09, 0.27 + rand() * 0.25, 0.095 + rand() * 0.13);
+    const dry = fbm2D(rootX/30,rootZ/30,11,9,seed,2);
+    color.setHSL(.29-.19*dry+.025*rand(),.29+rand()*.22,.085+dry*.12+rand()*.06);
     blades.setColorAt(planted++, color);
   }
   blades.count = planted;
+  blades.userData.previewDensity = .5;
   blades.receiveShadow = true;
   return blades;
 }

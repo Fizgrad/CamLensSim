@@ -1,3 +1,6 @@
+import { TraceConvergence } from './traceConvergence';
+import { prepareTraceNodes } from './traceNodes';
+import { traceBatch } from './previewBudget';
 import { traceBvhBuilder } from './traceBvh';
 import * as THREE from 'three';
 import { WebGLPathTracer, PhysicalCamera } from 'three-gpu-pathtracer';
@@ -57,7 +60,11 @@ export class PathTracingPreview {
   private filteredSamples = 0;
   private readonly pupil = pupilUniforms();
   private readonly printOrigin = new THREE.Vector2();
-  private fence: WebGLSync | null = null;
+  private convergence?: TraceConvergence;
+  get adaptive() { return this.convergence?.enabled ?? false; }
+  private batch = 2;
+  private missed = false;
+  private readonly fences: WebGLSync[] = [];
   readonly ready: Promise<void>;
   constructor(private readonly renderer: THREE.WebGLRenderer, world: SceneInstance, source: THREE.PerspectiveCamera,
     signal?: AbortSignal, onProgress?: (fraction: number) => void) {
@@ -65,14 +72,16 @@ export class PathTracingPreview {
     this.physicalWorld = createPathTracingScene(world);
     try {
       this.tracer = new WebGLPathTracer(renderer);
-      installTracerPlanarFocus(this.tracer,this.pupil);
-      installTracerSolarBackground(this.tracer, this.physicalWorld.solar);
-      installTracerShadowRayCorrection(this.tracer);
-      if (source.userData.printOrigin) {
+      // Each needsUpdate dispatches an immediate compile in this tracer.
+      // Install all adapters first to avoid building intermediate programs.
+      installTracerPlanarFocus(this.tracer,this.pupil,false);
+      installTracerSolarBackground(this.tracer, this.physicalWorld.solar, false);
+      installTracerShadowRayCorrection(this.tracer, false);
+      const pass = (this.tracer as unknown as { _pathTracer?: { material: THREE.ShaderMaterial } })._pathTracer;
+      if (source.userData.printOrigin && pass) {
         // The pinned tracer resets its stratified sampler differently on
         // first allocation and subsequent crops. Scrambled Sobol uses the
         // global pixel and path index, including pixels in shared borders.
-        const pass = (this.tracer as unknown as {_pathTracer:{material:THREE.ShaderMaterial}})._pathTracer;
         const m = pass.material;
         m.defines.RANDOM_TYPE = 1;
         const compile = m.onBeforeCompile, key = m.customProgramCacheKey();
@@ -84,7 +93,20 @@ export class PathTracingPreview {
             .replace('uint( gl_FragCoord.y )','uint( gl_FragCoord.y + printOrigin.y )');
         };
         m.customProgramCacheKey = () => key+':print-sobol';
-        m.needsUpdate = true;
+      }
+      let finishNodes: ReturnType<typeof prepareTraceNodes>;
+      if (pass) {
+        const material = pass.material;
+        material.defines.FEATURE_FOG = 0;
+        material.defines.FEATURE_BACKGROUND_MAP = 1;
+        finishNodes = prepareTraceNodes(material);
+        // Fragment discard preserves the accumulated color only on the
+        // native float blending path. Offline prints always use fixed counts.
+        if (finishNodes && !source.userData.printOrigin && signal && renderer.extensions.has('EXT_float_blend')
+          && renderer.capabilities.maxTextures >= 16) {
+          this.convergence = new TraceConvergence(material);
+        }
+        material.needsUpdate = true;
       }
       // All texture layers share a size. Limit the RGBA8 array to roughly 128 MiB
       // on texture-heavy scenes, while keeping high-resolution portrait maps sharp.
@@ -113,13 +135,19 @@ export class PathTracingPreview {
       this.tracer.renderToCanvas = false;
       configurePhysicalCamera(this.camera, source, { focalMm: 50, aperture: 1.8, focusM: 2.4, blades: 9 }, false, 24);
       if (signal) {
-        this.tracer.setBVHWorker(traceBvhBuilder(signal));
-        this.ready = this.tracer.setSceneAsync(this.physicalWorld.scene, this.camera, { onProgress });
+        this.tracer.setBVHWorker(traceBvhBuilder(signal, !!source.userData.printOrigin));
+        this.ready = this.tracer.setSceneAsync(this.physicalWorld.scene, this.camera, { onProgress }).then(() => {
+          if (!signal.aborted && finishNodes?.() === false) {
+            this.convergence?.dispose();
+            this.convergence = undefined;
+          }
+        });
       } else {
         this.tracer.setScene(this.physicalWorld.scene, this.camera);
+        finishNodes?.();
         this.ready = Promise.resolve();
       }
-    } catch (error) { if (this.tracer) releaseTracer(this.tracer); this.denoiser.dispose(); this.physicalWorld.dispose(); throw error; }
+    } catch (error) { if (this.tracer) releaseTracer(this.tracer); this.convergence?.dispose(); this.denoiser.dispose(); this.physicalWorld.dispose(); throw error; }
   }
   update(source: THREE.PerspectiveCamera, lens: { focalMm: number; aperture: number; focusM: number; blades: number }, dof: boolean, sensorHeight: number) {
     const pupil = source.userData.pupil;
@@ -141,27 +169,43 @@ export class PathTracingPreview {
     this.tracer.tiles.set(side, side);
     this.tracer.updateCamera();
     this.tracer.reset();
+    this.convergence?.reset();
     this.filteredTexture = null;
     this.filteredSamples = 0;
   }
   render(depth: THREE.Texture, guide: THREE.Texture, finalSample = 0) {
     if (this.physicalWorld.syncSun()) {
       this.tracer.updateLights();
+      this.convergence?.reset();
       this.filteredTexture = null; this.filteredSamples = 0;
     }
-    // Offscreen draws do not necessarily flush at the browser's presentation
-    // boundary. Keep at most one tile in flight and never block the UI thread.
+    // Keep one extra tile queued on a busy GPU. Waiting for an animation
+    // frame after every completion otherwise leaves the GPU idle between tiles.
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    if (this.fence) {
-      const status = gl.clientWaitSync(this.fence, 0, 0);
+    while (this.fences.length) {
+      const status = gl.clientWaitSync(this.fences[0], 0, 0);
       if (status === gl.TIMEOUT_EXPIRED) {
-        return { samples: this.filteredSamples, changed: false, texture: this.filteredTexture };
+        this.missed = true;
+        if (this.fences.length === 2 || this.batch > 1) {
+          return { samples: this.filteredSamples, changed: false, texture: this.filteredTexture };
+        }
+        break;
       }
-      gl.deleteSync(this.fence);
-      this.fence = null;
+      gl.deleteSync(this.fences.shift()!);
       if (status === gl.WAIT_FAILED) throw new Error('无法同步光追任务');
+      if (!this.fences.length) {
+        this.batch = traceBatch(this.batch, this.missed, this.tracer.tiles.x * this.tracer.tiles.y);
+        this.missed = false;
+      }
     }
-    this.tracer.renderSample();
+    // Stop exactly on the first complete sample, including after a queued
+    // camera reset. A compiling shader can also yield without advancing.
+    for (let i = 0; i < this.batch; i++) {
+      const before = this.tracer.samples;
+      this.tracer.renderSample();
+      const after = this.tracer.samples;
+      if (before === after || Number.isInteger(after)) break;
+    }
     const samples = Math.floor(this.tracer.samples);
     // Publish complete samples so the filter never mixes updated and stale tiles.
     // Offline jobs only consume the last frame. Avoid running the HDR
@@ -169,16 +213,20 @@ export class PathTracingPreview {
     const changed = samples > this.filteredSamples && samples >= finalSample;
     this.filteredSamples = samples;
     if (changed) {
+      if (!finalSample) this.convergence?.update(this.renderer, this.tracer.target, samples);
       this.filteredTexture = this.denoiser.render(this.renderer, this.tracer.target, depth, guide, this.camera, samples);
     }
     if (this.tracer.samples > 0) {
-      this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!fence) throw new Error('无法同步光追任务');
+      this.fences.push(fence);
       gl.flush();
     }
     return { samples, changed, texture: this.filteredTexture };
   }
   dispose() {
-    if (this.fence) (this.renderer.getContext() as WebGL2RenderingContext).deleteSync(this.fence);
+    for (const fence of this.fences) (this.renderer.getContext() as WebGL2RenderingContext).deleteSync(fence);
+    this.convergence?.dispose();
     releaseTracer(this.tracer);
     this.denoiser.dispose();
     this.physicalWorld.dispose();

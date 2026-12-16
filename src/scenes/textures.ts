@@ -139,7 +139,7 @@ interface SurfaceSpec {
   size?: number;
   repeat?: [number, number];
   normalStrength?: number;
-  /** Returns linear 0..1 RGB. */
+  /** Returns sRGB components in [0,1] for the colour canvas. */
   color: (u: number, v: number, height: number) => [number, number, number];
   height: (u: number, v: number) => number;
   roughness?: (u: number, v: number, height: number) => number;
@@ -176,9 +176,13 @@ export function createSurface(spec: SurfaceSpec): SurfaceTextures {
     map: makeTexture(canvas, repeat, true),
     normalMap: normalTexture(heights, size, spec.normalStrength ?? 24),
   };
+  // All three layers were generated top-to-bottom in the same pixel grid.
+  // DataTexture defaults to the opposite orientation from CanvasTexture.
+  result.normalMap.flipY = result.map.flipY;
   result.normalMap.repeat.set(repeat[0], repeat[1]);
   if (roughness) {
     result.roughnessMap = dataTexture(roughness, size);
+    result.roughnessMap.flipY = result.map.flipY;
     result.roughnessMap.repeat.set(repeat[0], repeat[1]);
   }
   return result;
@@ -187,9 +191,9 @@ export function createSurface(spec: SurfaceSpec): SurfaceTextures {
 /** Warm seamless plaster, used for the cyclorama. */
 export function createPlasterSurface(): SurfaceTextures {
   return createSurface({
-    size: 256,
+    size: 512,
     repeat: [4, 3],
-    normalStrength: 2.4,
+    normalStrength: 4,
     height: (u, v) => fbm2D(u, v, 6, 6, 11, 4) * 0.7 + fbm2D(u, v, 48, 48, 21, 2) * 0.3,
     color: (u, v) => {
       const broad = fbm2D(u, v, 3, 3, 31, 3);
@@ -217,10 +221,10 @@ export function createWoodSurface(detail = 1): SurfaceTextures {
     color: (u, v, h) => {
       const warp = fbm2D(u, v, 3, 7, 101, 3);
       const streak = fbm2D(u, v, 120, 12, 151, 2);
-      const t = clamp01(h * 0.35 + streak * 0.5 + warp * 0.15);
-      const dark = [0.265, 0.18, 0.115];
+      const t = clamp01(.5 + (h-.5)*.84 + (streak-.5)*.44 + (warp-.5)*.3);
+      const dark = [0.21, 0.125, 0.08];
       const mid = [0.3, 0.21, 0.14];
-      const light = [0.34, 0.245, 0.17];
+      const light = [0.43, 0.32, 0.22];
       const base =
         t < 0.5
           ? [
@@ -249,11 +253,12 @@ export function createLinenSurface(detail = 1): SurfaceTextures {
       const warp = Math.sin(u * Math.PI * 2 * 44) * 0.5 + 0.5;
       const weft = Math.sin(v * Math.PI * 2 * 44) * 0.5 + 0.5;
       const slub = fbm2D(u, v, 12, 30, 211, 3);
-      return warp * weft * 0.55 + slub * 0.45;
+      const over = Math.sin(u * Math.PI * 44) * Math.sin(v * Math.PI * 44);
+      return .36*(warp+weft) + .24*over*(warp-weft) + slub*.28;
     },
     color: (u, v, h) => {
       const slub = fbm2D(u, v, 9, 24, 231, 3);
-      const tone = 0.62 + h * 0.07 + slub * 0.06;
+      const tone = 0.58 + h * 0.14 + slub * 0.07;
       return [tone, tone * 0.965, tone * 0.89];
     },
     roughness: () => 0.92,

@@ -1,3 +1,4 @@
+import { refineSurface } from './refineSurface';
 import { studioPortrait, poseStudioPortrait } from './studioPortraits';
 import { preparedMesh } from './preparedMesh';
 import * as T from 'three';
@@ -194,16 +195,33 @@ async function importedActor(id: string, url: string) {
   return mesh;
 }
 
+function refinePortrait(actor: T.Group) {
+  let remaining = 18000;
+  const seen = new Set<T.BufferGeometry>();
+  actor.traverse(object => {
+    if (!(object instanceof T.Mesh) || object instanceof T.InstancedMesh || !remaining) return;
+    const geometry = object.geometry as T.BufferGeometry;
+    if (seen.has(geometry) || !geometry.index) return;
+    seen.add(geometry);
+    geometry.computeBoundingBox();
+    const size = geometry.boundingBox!.getSize(new T.Vector3()).length();
+    // Imported rigs use different length units. Scale the error to their extent.
+    remaining -= refineSurface(geometry, Math.min(remaining, Math.ceil(geometry.index.count / 10)), size * .000045);
+  });
+}
+
 export async function makeActor(character: Character, stance: Stance) {
   const actor = new T.Group();
   actor.name = 'outdoor-portrait-model';
   if (character.id === 'spring' || character.id === 'academy') {
     actor.add(await studioPortrait(character));
+    refinePortrait(actor);
     actor.userData.character = character.id;
     return setActorPose(actor, stance);
   }
   const load = character.id === 'miku' ? miku : character.id === 'furina' ? furina : undefined;
   actor.add(load ? await load(character.url) : await importedActor(character.id, character.url));
+  refinePortrait(actor);
   actor.userData.character = character.id;
   actor.traverse(o => {
     if (o instanceof T.Bone) rest.set(o, o.quaternion.clone());

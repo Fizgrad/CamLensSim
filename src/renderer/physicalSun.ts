@@ -46,7 +46,7 @@ export type PhysicalSun = ReturnType<typeof createPhysicalSun>;
  * only in sampleBackground; reflected/indirect rays already hit the area light with MIS.
  * The environment and background textures themselves contain no solar disk.
  */
-export function installSolarBackground(material: THREE.ShaderMaterial, sun: PhysicalSun) {
+export function installSolarBackground(material: THREE.ShaderMaterial, sun: PhysicalSun, compile = true) {
   const marker = /vec3 sampleBackground\(\s*vec3 direction,\s*vec2 uv\s*\)\s*\{/;
   if (!marker.test(material.fragmentShader)) throw new Error('光追库版本不兼容太阳背景采样');
   const previousCompile = material.onBeforeCompile;
@@ -61,16 +61,16 @@ uniform float physicalSolarCosRadius;\n` + shader.fragmentShader.replace(marker,
       `$&\n if (any(greaterThan(physicalSolarRadiance, vec3(0.0))) && dot(normalize(direction), physicalSolarDirection) >= physicalSolarCosRadius) return physicalSolarRadiance;`);
   };
   material.customProgramCacheKey = () => `${previousKey}:physical-solar-background-v1`;
-  material.needsUpdate = true;
+  if (compile) material.needsUpdate = true;
 }
 
 /** Pinned three-gpu-pathtracer 0.0.24 adapter. Fail explicitly if its internal layout changes. */
-export function installTracerSolarBackground(tracer: WebGLPathTracer, sun: PhysicalSun) {
+export function installTracerSolarBackground(tracer: WebGLPathTracer, sun: PhysicalSun, compile = true) {
   const internals = tracer as unknown as {
     _pathTracer?: { material: THREE.ShaderMaterial };
     _lowResPathTracer?: { material: THREE.ShaderMaterial };
   };
   const materials = [internals._pathTracer?.material, internals._lowResPathTracer?.material];
   if (materials.some(material => !material?.isShaderMaterial)) throw new Error('光追库不支持当前太阳采样适配');
-  for (const material of materials) installSolarBackground(material!, sun);
+  for (const material of materials) installSolarBackground(material!, sun, compile);
 }

@@ -15,7 +15,7 @@ export function shadowRayCorrectionShader(source: string) {
       'float r = ( 1.0 - eta ) / ( 1.0 + eta ); return r * r;');
 }
 
-function installShadowRayCorrection(material: THREE.ShaderMaterial) {
+function installShadowRayCorrection(material: THREE.ShaderMaterial, compile: boolean) {
   const previousCompile = material.onBeforeCompile;
   const previousKey = material.customProgramCacheKey();
   material.onBeforeCompile = (shader, renderer) => {
@@ -23,15 +23,15 @@ function installShadowRayCorrection(material: THREE.ShaderMaterial) {
     shader.fragmentShader = shadowRayCorrectionShader(shader.fragmentShader);
   };
   material.customProgramCacheKey = () => `${previousKey}:direct-shadow-rays-fresnel-v3`;
-  material.needsUpdate = true;
+  if (compile) material.needsUpdate = true;
 }
 
-export function installTracerShadowRayCorrection(tracer: WebGLPathTracer) {
+export function installTracerShadowRayCorrection(tracer: WebGLPathTracer, compile = true) {
   const internals = tracer as unknown as {
     _pathTracer?: { material: THREE.ShaderMaterial };
     _lowResPathTracer?: { material: THREE.ShaderMaterial };
   };
   const materials = [internals._pathTracer?.material, internals._lowResPathTracer?.material];
   if (materials.some(material => !material?.isShaderMaterial)) throw new Error('光追库不支持当前阴影射线适配');
-  materials.forEach(material => installShadowRayCorrection(material!));
+  materials.forEach(material => installShadowRayCorrection(material!, compile));
 }
